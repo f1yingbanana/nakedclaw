@@ -103,6 +103,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   sessionAgentId: string;
   runtimeModel: string;
   systemPromptText: string;
+  ownsSystemPrompt?: boolean;
   runAbortSignal?: AbortSignal;
   applyPromptBuildToolsAllow: (
     toolsAllow: string[] | undefined,
@@ -262,7 +263,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   );
   // Regenerate owned capability guidance before composing hook additions, without
   // rerunning hooks or altering already-recorded conversation messages.
-  if (input.prepareSystemPrompt) {
+  if (input.prepareSystemPrompt && !input.ownsSystemPrompt) {
     const preparedSystemPrompt = await input.prepareSystemPrompt(systemPromptText);
     if (preparedSystemPrompt !== systemPromptText) {
       setSystemPrompt(preparedSystemPrompt);
@@ -289,14 +290,12 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   }
   const joinHookContext = (...values: Array<string | undefined>) =>
     values.filter((value): value is string => Boolean(value?.trim())).join("\n\n") || undefined;
-  const promptBuildPrependContext = joinHookContext(
-    hookResult?.prependContext,
-    authorizedHookResult?.prependContext,
-  );
-  const promptBuildAppendContext = joinHookContext(
-    hookResult?.appendContext,
-    authorizedHookResult?.appendContext,
-  );
+  const promptBuildPrependContext = input.ownsSystemPrompt
+    ? undefined
+    : joinHookContext(hookResult?.prependContext, authorizedHookResult?.prependContext);
+  const promptBuildAppendContext = input.ownsSystemPrompt
+    ? undefined
+    : joinHookContext(hookResult?.appendContext, authorizedHookResult?.appendContext);
 
   if (promptBuildPrependContext) {
     effectivePrompt = `${promptBuildPrependContext}\n\n${effectivePrompt}`;
@@ -307,7 +306,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     log.debug(`hooks: appended context to prompt (${promptBuildAppendContext.length} chars)`);
   }
   const legacySystemPrompt = normalizeOptionalString(hookResult?.systemPrompt) ?? "";
-  if (legacySystemPrompt) {
+  if (legacySystemPrompt && !input.ownsSystemPrompt) {
     setSystemPrompt(legacySystemPrompt);
     log.debug(`hooks: applied systemPrompt (${legacySystemPrompt.length} chars)`);
   }
@@ -316,7 +315,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     prependSystemContext: hookResult?.prependSystemContext,
     appendSystemContext: hookResult?.appendSystemContext,
   });
-  if (composedSystemPrompt) {
+  if (composedSystemPrompt && !input.ownsSystemPrompt) {
     setSystemPrompt(composedSystemPrompt);
     log.debug(
       `hooks: applied prependSystemContext/appendSystemContext ` +
@@ -324,15 +323,17 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     );
   }
   // Keep current model identity after the stable system cache boundary.
-  const modelAwareSystemPrompt = isSettledTurnFinalization
-    ? systemPromptText
-    : appendModelIdentitySystemPrompt({
-        systemPrompt:
-          buildModelIdentityPromptLine(input.runtimeModel) && systemPromptText.trim().length > 0
-            ? ensureSystemPromptCacheBoundary(systemPromptText)
-            : systemPromptText,
-        model: input.runtimeModel,
-      });
+  // NakedClaw: do not reintroduce host identity after authoritative assembly.
+  const modelAwareSystemPrompt =
+    isSettledTurnFinalization || input.ownsSystemPrompt
+      ? systemPromptText
+      : appendModelIdentitySystemPrompt({
+          systemPrompt:
+            buildModelIdentityPromptLine(input.runtimeModel) && systemPromptText.trim().length > 0
+              ? ensureSystemPromptCacheBoundary(systemPromptText)
+              : systemPromptText,
+          model: input.runtimeModel,
+        });
   if (modelAwareSystemPrompt !== systemPromptText) {
     setSystemPrompt(modelAwareSystemPrompt);
   }
@@ -448,6 +449,7 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
   capabilityToolNames: ReadonlySet<string>;
   boundaryTimezone?: string;
   includeBoundaryTimestamp: boolean;
+  ownsSystemPrompt?: boolean;
   isRawModelRun: boolean;
   messages: AgentMessage[];
   preparedUserTurnMessage?: AgentMessage;
@@ -539,10 +541,12 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
   const promptForSession = promptSubmission.prompt;
   const promptForModel = promptSubmission.modelPrompt ?? promptSubmission.prompt;
   const fragments: RuntimeContextFragment[] = [
-    ...((escapedProjection ? attempt.currentInboundContext?.fragments : undefined) ??
-      (attempt.currentInboundContext?.text
-        ? [{ kind: "conversation-data" as const, text: attempt.currentInboundContext.text }]
-        : [])),
+    ...(input.ownsSystemPrompt
+      ? []
+      : ((escapedProjection ? attempt.currentInboundContext?.fragments : undefined) ??
+        (attempt.currentInboundContext?.text
+          ? [{ kind: "conversation-data" as const, text: attempt.currentInboundContext.text }]
+          : []))),
     ...eventFragments,
   ];
   const currentUserTimestampOverride =
@@ -555,7 +559,9 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
       : undefined;
   const systemPromptForHook = input.systemPromptText;
   const runtimeFacts =
-    input.isRawModelRun || attempt.operation === "settled-tool-finalization"
+    input.isRawModelRun ||
+    input.ownsSystemPrompt ||
+    attempt.operation === "settled-tool-finalization"
       ? []
       : await buildRuntimeFactsContext({
           capabilityToolNames: input.capabilityToolNames,
@@ -584,7 +590,9 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     inHistorySystemUpdates: input.inHistorySystemUpdates,
     prompt: promptForModel,
     ...(input.boundaryTimezone ? { timezone: input.boundaryTimezone } : {}),
-    ...(input.includeBoundaryTimestamp ? {} : { includeTimestamp: false }),
+    ...(input.includeBoundaryTimestamp && !input.ownsSystemPrompt
+      ? {}
+      : { includeTimestamp: false }),
     ...(typeof preparedUserTurnTimestamp === "number"
       ? { currentUserTimestamp: preparedUserTurnTimestamp }
       : {}),

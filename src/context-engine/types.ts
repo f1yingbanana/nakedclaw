@@ -28,6 +28,10 @@ export type AssembleResult = {
   promptAuthority?: "assembled" | "preassembly_may_overflow";
   /** Optional context-engine-provided instructions prepended to the runtime system prompt */
   systemPromptAddition?: string;
+  /** Complete trusted engine-owned system prompt. Replaces host bootstrap text,
+   * capability prose and model-identity footer; tools/authority are unchanged.
+   * Omit to retain normal host composition. */
+  systemPrompt?: string;
   /**
    * Optional projection lifecycle for hosts with persistent backend threads.
    *
@@ -65,6 +69,7 @@ export type ContextEngineRuntimeReasonCode =
 export type ContextEngineHostCapability =
   | "bootstrap"
   | "assemble-before-prompt"
+  | "owned-system-prompt"
   | "after-turn"
   | "maintain"
   | "compact"
@@ -458,6 +463,8 @@ export interface ContextEngine {
    * Returns an ordered set of messages ready for the model.
    */
   assemble(params: {
+    /** Stable host run identity, available before the first model call. */
+    runId?: string;
     sessionId: string;
     sessionKey?: string;
     messages: AgentMessage[];

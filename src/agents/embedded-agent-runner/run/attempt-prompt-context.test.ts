@@ -121,6 +121,24 @@ function createInput(options?: {
   };
 }
 
+it("keeps the pending stimulus last without generic host conversation metadata for owned prompts", async () => {
+  const { input } = createInput({
+    prompt: createPrompt({
+      effectivePrompt: "Bob says hello.",
+      effectiveTranscriptPrompt: "Bob says hello.",
+    }),
+  });
+  const result = await prepareEmbeddedAttemptPromptContext({
+    ...input,
+    ownsSystemPrompt: true,
+    includeBoundaryTimestamp: true,
+  });
+  expect(result.runtimeContextMessageForCurrentTurn).toBeUndefined();
+  expect(result.promptForModel).toBe("Bob says hello.");
+  expect(result.llmBoundaryPromptForPrecheck).not.toContain("UTC");
+  expect(JSON.stringify(result.hookMessagesForCurrentPrompt)).not.toContain("channel=telegram");
+});
+
 beforeEach(async () => {
   vi.clearAllMocks();
   vi.spyOn(mediaTaskStatus, "buildMediaTaskRuntimeContext").mockResolvedValue(undefined);

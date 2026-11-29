@@ -27,6 +27,7 @@ export const OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST = {
   capabilities: [
     "bootstrap",
     "assemble-before-prompt",
+    "owned-system-prompt",
     "after-turn",
     "maintain",
     "compact",

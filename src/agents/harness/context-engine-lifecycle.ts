@@ -165,6 +165,7 @@ type HarnessContextEngineAssemblyParams = Omit<
   HarnessRuntimeSettingsParams,
   "modelId" | "tokenBudget"
 > & {
+  runId?: string;
   sessionId: string;
   sessionKey?: string;
   agentId?: string;
@@ -234,6 +235,7 @@ async function assembleHarnessContextEngineWithinSourceScope(
   const runtimeContext = preparePreTurnRuntimeContext(params.runtimeContext);
   const assemble = () =>
     contextEngine.assemble({
+      ...(params.runId ? { runId: params.runId } : {}),
       sessionId: params.sessionId,
       sessionKey: params.sessionKey,
       messages,
@@ -270,6 +272,7 @@ type PreparedHarnessContextEnginePrompt = {
   systemPrompt: string;
   contextEnginePromptAuthority: NonNullable<AssembleResult["promptAuthority"]>;
   contextEngineAssemblySucceeded: boolean;
+  contextEngineOwnsSystemPrompt?: boolean;
   unwindowedContextEngineMessagesForPrecheck?: AgentMessage[];
 };
 
@@ -302,12 +305,16 @@ export async function prepareHarnessContextEnginePrompt(
         messages: params.repairToolUseResultPairing
           ? sanitizeToolUseResultPairingForModel(assembled.messages, params.isOpenAIResponsesApi)
           : assembled.messages,
-        systemPrompt: assembled.systemPromptAddition
-          ? prependSystemPromptAdditionAfterCacheBoundary({
-              systemPrompt: initial.systemPrompt,
-              systemPromptAddition: assembled.systemPromptAddition,
-            })
-          : initial.systemPrompt,
+        // NakedClaw: an explicit engine-owned prompt replaces host text, not authority.
+        ...(assembled.systemPrompt !== undefined ? { contextEngineOwnsSystemPrompt: true } : {}),
+        systemPrompt:
+          assembled.systemPrompt ??
+          (assembled.systemPromptAddition
+            ? prependSystemPromptAdditionAfterCacheBoundary({
+                systemPrompt: initial.systemPrompt,
+                systemPromptAddition: assembled.systemPromptAddition,
+              })
+            : initial.systemPrompt),
         contextEnginePromptAuthority: authority,
         contextEngineAssemblySucceeded: true,
         ...(authority === "preassembly_may_overflow"
@@ -315,6 +322,14 @@ export async function prepareHarnessContextEnginePrompt(
           : {}),
       };
     } catch (error) {
+      // NakedClaw: an engine requiring full prompt ownership must not silently
+      // fall back to the host's different persona or a truncated authored page.
+      if (
+        params.contextEngine?.info.hostRequirements?.["agent-run"]?.requiredCapabilities.includes(
+          "owned-system-prompt",
+        )
+      )
+        throw error;
       params.warn(`context engine assemble failed, using pipeline messages: ${String(error)}`);
       return {
         ...initial,
@@ -335,10 +350,15 @@ function ensureAssembleResultShape(result: unknown, engineId: string): AssembleR
       `context engine "${engineId}" assemble() returned an invalid result: expected an object with a "messages" array (got ${describeAssembleResultType(result)})`,
     );
   }
-  const candidate = result as { messages?: unknown };
+  const candidate = result as { messages?: unknown; systemPrompt?: unknown };
   if (!Array.isArray(candidate.messages)) {
     throw new Error(
       `context engine "${engineId}" assemble() returned an invalid result: expected an object with a "messages" array (got messages of type ${describeAssembleResultType(candidate.messages)})`,
+    );
+  }
+  if (candidate.systemPrompt !== undefined && typeof candidate.systemPrompt !== "string") {
+    throw new Error(
+      `context engine "${engineId}" assemble() returned an invalid systemPrompt: expected a string`,
     );
   }
   return result as AssembleResult;

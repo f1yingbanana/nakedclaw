@@ -94,6 +94,7 @@ export async function runEmbeddedAttemptPromptPhase(
   const {
     history: {
       contextEngineAssemblySucceeded,
+      contextEngineOwnsSystemPrompt,
       contextEnginePromptAuthority,
       unwindowedContextEngineMessagesForPrecheck,
     },
@@ -177,6 +178,7 @@ export async function runEmbeddedAttemptPromptPhase(
       ...(orphanRepair ? { orphanRepair } : {}),
       sessionAgentId,
       runtimeModel: runtimeInfo.model,
+      ownsSystemPrompt: contextEngineOwnsSystemPrompt,
       systemPromptText,
       runAbortSignal: input.runAbortController.signal,
       setActiveSessionSystemPrompt,
@@ -216,7 +218,8 @@ export async function runEmbeddedAttemptPromptPhase(
       appendOnlyRuntimeContext,
       inHistorySystemUpdates,
       ...(boundaryTimezone ? { boundaryTimezone } : {}),
-      includeBoundaryTimestamp,
+      includeBoundaryTimestamp: includeBoundaryTimestamp && !contextEngineOwnsSystemPrompt,
+      ownsSystemPrompt: contextEngineOwnsSystemPrompt,
       isRawModelRun,
       ...(preparedUserTurnMessage ? { preparedUserTurnMessage } : {}),
       sessionAgentId,
@@ -382,7 +385,7 @@ export async function runEmbeddedAttemptPromptPhase(
       compactionReplayEnabled,
       contextEngineAssemblySucceeded,
       contextEnginePromptAuthority,
-      includeBoundaryTimestamp,
+      includeBoundaryTimestamp: includeBoundaryTimestamp && !contextEngineOwnsSystemPrompt,
       ...(boundaryTimezone ? { timezone: boundaryTimezone } : {}),
       ...(unwindowedContextEngineMessagesForPrecheck
         ? { unwindowedContextEngineMessagesForPrecheck }

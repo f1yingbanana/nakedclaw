@@ -190,6 +190,8 @@ export async function prepareEmbeddedAttemptHistory(
     isOpenAIResponsesApi,
     warn: (message) => log.warn(message),
   });
+  if (prepared.contextEngineOwnsSystemPrompt)
+    input.prepared.sessionRuntime.boundary.setIncludeBoundaryTimestamp?.(false);
   activeSession.agent.state.messages = messages;
   if (systemPrompt !== systemPromptText) {
     setSystemPrompt(systemPrompt);

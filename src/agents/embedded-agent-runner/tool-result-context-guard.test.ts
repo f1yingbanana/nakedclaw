@@ -289,6 +289,29 @@ describe("installToolResultContextGuard", () => {
 });
 
 describe("installContextEngineLoopHook", () => {
+  it("leaves owned system text to the engine budget and stops on assembly failure", async () => {
+    const engine = makeEngine();
+    const messages = [makeUser("Earlier context"), makeUser("New stimulus")];
+    const owned = hook(engine, {
+      ownsSystemPrompt: true,
+      getSystemPrompt: () => "Opening system text. ".repeat(100),
+    });
+    const native = hook(engine, {
+      getSystemPrompt: () => "Opening system text. ".repeat(100),
+    });
+    await owned.run(messages);
+    await native.run(messages);
+    const [ownedBudget, nativeBudget] = engine.assemble.mock.calls.map(
+      ([call]) => call.tokenBudget,
+    );
+    expect(ownedBudget).toBe(4_096);
+    expect(nativeBudget).toBeLessThan(4_096);
+
+    engine.assemble.mockRejectedValueOnce(new Error("opening scene does not fit"));
+    const continuation = [...messages, makeToolResult("call", "result", "say")];
+    await expect(owned.run(continuation)).rejects.toThrow("opening scene does not fit");
+  });
+
   it("preserves a confirmed send and its receipt when an interruption follows in the same admitted turn", async () => {
     const engine = makeEngine();
     const prefix = makeUser("Pinned ledger history");

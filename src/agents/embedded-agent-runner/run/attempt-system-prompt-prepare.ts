@@ -96,6 +96,14 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       systemPromptText: "",
     };
   }
+  // An opted-in engine can choose native fallback for some of its runs.
+  const systemPromptPolicy = params.activeContextEngine?.getSystemPromptPolicy
+    ? (params.activeContextEngine.getSystemPromptPolicy({
+        sessionId: attempt.sessionId,
+        sessionKey: attempt.sessionKey,
+        runId: attempt.runId,
+      }) ?? {})
+    : undefined;
   const policyPreparation = {
     reader: getReplyOperationSessionReader(attempt.replyOperation),
     signal: attempt.abortSignal,
@@ -296,6 +304,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       }),
     embeddedSystemPrompt: {
       ...runtimePrompt,
+      ...(systemPromptPolicy?.suppressWallClock ? { userDate: undefined } : {}),
       config: attempt.config,
       preparedModelRuntime: attempt.preparedModelRuntime,
       preparedTtsPreferences:
@@ -389,6 +398,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     runtimeInfo: runtimePrompt.runtimeInfo,
     systemPromptReport,
     systemPromptText: attemptSystemPrompt.systemPrompt,
+    systemPromptPolicy,
     prepareToolPrompt: (
       effectiveTools: PromptTools = params.effectiveTools,
       { permissionChanged = false }: { permissionChanged?: boolean } = {},

@@ -175,6 +175,7 @@ export async function prepareEmbeddedAttemptHistory(
     availableTools: new Set(capabilityToolNames),
     citationsMode: attempt.config?.memory?.citations,
     sandboxed,
+    systemPromptPolicy: input.prepared.systemPrompt?.systemPromptPolicy,
     promptBudget: {
       contextTokens:
         attempt.contextTokenBudget ?? attempt.model.contextWindow ?? attempt.model.maxTokens,

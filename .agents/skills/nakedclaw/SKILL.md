@@ -341,4 +341,11 @@ Assumption: the engine supplies all character-facing instructions it needs;
 normal runs that omit the field retain host composition. Kazusa uses this only
 for world-character brain sessions, never its system agent.
 
+`getSystemPromptPolicy` selects the mode before the embedded run builds its
+opening prompt. An owned run budgets its replacement system text in the engine
+during opening and continuation builds. Failure stops that run. A run using
+native composition keeps the host's prompt budget and assembly fallback.
+Simulation sessions can suppress the native date section and automatic message
+timestamps independently of ownership.
+
 The native assembly input also carries the optional stable `runId` before any model-start event. Engines can pin per-run retrieval from their first assembly even when native admission deferred execution.

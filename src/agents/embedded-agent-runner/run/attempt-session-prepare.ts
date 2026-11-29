@@ -317,6 +317,7 @@ export async function prepareEmbeddedAttemptSessionBoundary(input: {
   getUserTranscriptContexts?: () => LlmBoundaryOptions["userTranscriptContexts"];
   boundaryTimezone: string | undefined;
   includeBoundaryTimestamp: boolean;
+  setIncludeBoundaryTimestamp?: (include: boolean) => void;
   orphanRepair: ReturnType<typeof resolveOrphanRepairPlan>;
   setCurrentUserTimestampOverride: (override: CurrentUserTimestampOverride | undefined) => void;
 }> {
@@ -429,6 +430,7 @@ export async function prepareEmbeddedAttemptSessionBoundary(input: {
   const boundaryTimezone = preserveExactPrompt
     ? undefined
     : resolveUserTimezone(attempt.config?.agents?.defaults?.userTimezone);
+  let includeBoundaryTimestamp = !preserveExactPrompt;
   let currentUserTimestampOverride: CurrentUserTimestampOverride | undefined;
   const buildBoundaryOptions = (): LlmBoundaryOptions => {
     if (preserveExactPrompt) {
@@ -444,6 +446,7 @@ export async function prepareEmbeddedAttemptSessionBoundary(input: {
       appendOnlyRuntimeContext: input.appendOnlyRuntimeContext,
       inHistorySystemUpdates: input.inHistorySystemUpdates,
       ...(boundaryTimezone ? { timezone: boundaryTimezone } : {}),
+      ...(!includeBoundaryTimestamp ? { includeTimestamp: false } : {}),
       ...(userTranscriptContexts?.length ? { userTranscriptContexts } : {}),
       ...(currentUserTimestampOverride ? { currentUserTimestampOverride } : {}),
     };
@@ -478,7 +481,12 @@ export async function prepareEmbeddedAttemptSessionBoundary(input: {
   return {
     getUserTranscriptContexts: input.getUserTranscriptContexts,
     boundaryTimezone,
-    includeBoundaryTimestamp: !preserveExactPrompt,
+    get includeBoundaryTimestamp() {
+      return includeBoundaryTimestamp;
+    },
+    setIncludeBoundaryTimestamp: (include) => {
+      includeBoundaryTimestamp = include;
+    },
     orphanRepair,
     setCurrentUserTimestampOverride: (override) => {
       currentUserTimestampOverride = override;

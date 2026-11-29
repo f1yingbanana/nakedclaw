@@ -347,6 +347,7 @@ describe("harness context engine lifecycle", () => {
 
     await assembleHarnessContextEngine({
       contextEngine: createContextEngine({ assemble }),
+      runId: "before-model-start",
       sessionId: sessionParams.sessionId,
       sessionKey: sessionParams.sessionKey,
       messages: [visibleUser],
@@ -357,6 +358,7 @@ describe("harness context engine lifecycle", () => {
     });
 
     const assembleParams = assemble.mock.calls.at(0)?.[0];
+    expect(assembleParams?.runId).toBe("before-model-start");
     expect(assembleParams?.runtimeSettings).toMatchObject({
       schemaVersion: 1,
       runtime: {
@@ -886,5 +888,48 @@ describe("harness context engine lifecycle", () => {
     expect(ingest).not.toHaveBeenCalled();
     expect(ingestBatch).not.toHaveBeenCalled();
     expect(maintain).not.toHaveBeenCalled();
+  });
+});
+
+describe("engine-owned system text", () => {
+  it("replaces all host text and ignores additive instructions", async () => {
+    const id = uniqueConfiguredProofEngineId();
+    await registerTestContextEngine(id, () =>
+      createContextEngine({
+        info: { id, name: id },
+        assemble: async ({ messages }) => ({
+          messages,
+          estimatedTokens: 1,
+          systemPrompt: "Full authored character page",
+          systemPromptAddition: "not part of the owned prompt",
+        }),
+      }),
+    );
+    const lease = await createContextEngineLogicalTurnLease({
+      identity: { runId: id, sessionId: sessionParams.sessionId },
+      config: { plugins: { slots: { contextEngine: id } } },
+    });
+    try {
+      const result = await prepareHarnessContextEnginePrompt({
+        ...sessionParams,
+        contextEngine: lease.engine,
+        messages: [],
+        modelId: "test-model",
+        tokenBudget: 2000,
+        promptBudget: {
+          contextTokens: 4000,
+          reserveTokens: 1000,
+          systemPrompt: "OpenClaw host bootstrap and model identity",
+          prompt: "New stimulus",
+        },
+        repairToolUseResultPairing: true,
+        isOpenAIResponsesApi: false,
+        warn: vi.fn(),
+      });
+      expect(result.systemPrompt).toBe("Full authored character page");
+      expect(result.contextEngineOwnsSystemPrompt).toBe(true);
+    } finally {
+      await lease.dispose();
+    }
   });
 });

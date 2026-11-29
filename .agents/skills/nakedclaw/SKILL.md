@@ -330,3 +330,15 @@ Tests run for 1–8: storage (`src/infra/gateway-*`, `sqlite-worker*`, `sqlite-s
 `session-observer*`, `server-runtime-subscriptions*`,
 `server/event-loop-health*`, `src/auto-reply/reply/agent-runner-execution*`,
 `src/process/gateway-work-admission`. The full OpenClaw suite has not been run.
+
+## Engine-owned character prompts
+
+A trusted context engine may return `AssembleResult.systemPrompt` to own the
+complete system text. This replaces host bootstrap/capability prose and skips
+the late model-identity footer and prompt-text hook additions. Tool selection,
+authorization, admission, execution and transcript custody remain host-owned.
+Assumption: the engine supplies all character-facing instructions it needs;
+normal runs that omit the field retain host composition. Kazusa uses this only
+for world-character brain sessions, never its system agent.
+
+The native assembly input also carries the optional stable `runId` before any model-start event. Engines can pin per-run retrieval from their first assembly even when native admission deferred execution.

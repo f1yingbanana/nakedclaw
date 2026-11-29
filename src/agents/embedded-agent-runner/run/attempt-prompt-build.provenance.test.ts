@@ -65,6 +65,7 @@ async function assembleWithCapturedHookCtx(
   runId: string,
   attemptOverrides?: Partial<EmbeddedRunAttemptParams>,
   promptPolicy: {
+    ownsSystemPrompt?: boolean;
     hookResult?: PluginHookBeforePromptBuildResult;
     applyPromptBuildToolsAllow?: Parameters<
       typeof prepareEmbeddedAttemptPromptAssembly
@@ -135,6 +136,7 @@ async function assembleWithCapturedHookCtx(
     sessionAgentId: "main",
     runtimeModel: testModel.id,
     systemPromptText: "Base system prompt",
+    ownsSystemPrompt: promptPolicy.ownsSystemPrompt,
     runAbortSignal: new AbortController().signal,
     applyPromptBuildToolsAllow: promptPolicy.applyPromptBuildToolsAllow ?? (() => []),
     prepareSystemPrompt: promptPolicy.prepareSystemPrompt,
@@ -146,6 +148,32 @@ async function assembleWithCapturedHookCtx(
 }
 
 describe("prompt-build hook context input provenance", () => {
+  it("preserves an engine-owned prompt exactly while enforcing tool restrictions", async () => {
+    const prepareSystemPrompt = vi.fn(async () => "Host capability boilerplate");
+    const applyPolicy = vi.fn(() => ["say"]);
+    const { prompt, setSystemPrompt } = await assembleWithCapturedHookCtx(
+      "owned-character-prompt",
+      undefined,
+      {
+        ownsSystemPrompt: true,
+        hookResult: {
+          toolsAllow: ["say"],
+          systemPrompt: "Replacement",
+          prependSystemContext: "Host prefix",
+          appendSystemContext: "Host suffix",
+          prependContext: "Host context before",
+          appendContext: "Host context after",
+        },
+        applyPromptBuildToolsAllow: applyPolicy,
+        prepareSystemPrompt,
+      },
+    );
+    expect(applyPolicy).toHaveBeenCalledWith(["say"], undefined);
+    expect(prepareSystemPrompt).not.toHaveBeenCalled();
+    expect(setSystemPrompt).not.toHaveBeenCalled();
+    expect(prompt.effectivePrompt).toBe("Handoff payload");
+  });
+
   it("prepares the restricted prompt once before composing the original hook additions", async () => {
     const order: string[] = [];
     const applyPolicy = vi.fn((names: string[] | undefined) => {

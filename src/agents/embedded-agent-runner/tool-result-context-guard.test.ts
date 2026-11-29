@@ -289,6 +289,28 @@ describe("installToolResultContextGuard", () => {
 });
 
 describe("installContextEngineLoopHook", () => {
+  it("preserves a confirmed send and its receipt when an interruption follows in the same admitted turn", async () => {
+    const engine = makeEngine();
+    const prefix = makeUser("Pinned ledger history");
+    engine.assemble.mockResolvedValue({ messages: [prefix], estimatedTokens: 1 });
+    const pending = [
+      makeUser("Original stimulus"),
+      makeAssistant("", {
+        content: [
+          { type: "toolCall", id: "sent-once", name: "say", arguments: { text: "Hello Bob." } },
+        ],
+      }),
+      makeToolResult("sent-once", '{"status":"delivered"}', "say"),
+      makeUser("Bob interrupts with a new question"),
+    ];
+    const { run } = hook(engine, {
+      deferredTurn: { prompt: "Original stimulus", availableTools: new Set(["say"]) },
+    });
+    expect(await run([makeUser("Earlier context"), ...pending])).toEqual([prefix, ...pending]);
+    expect(engine.assemble.mock.calls[0]?.[0].messages).toHaveLength(1);
+    expect(engine.afterTurn).not.toHaveBeenCalled();
+  });
+
   it.each(["before", "upstream", "afterTurn", "ingestBatch", "ingest", "assemble"] as const)(
     "stops the next provider request when cancelled at %s",
     async (stage) => {

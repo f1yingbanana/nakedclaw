@@ -272,7 +272,7 @@ export async function createFullModelCatalogAccess(
     providerIds: readonly string[] | undefined,
     refresh: boolean,
   ): Promise<CatalogCandidate> => {
-    const key = shared.sharedDiscoveryKey(sharedDiscoveryScope, params, providerIds, refresh);
+    const key = await shared.sharedDiscoveryKey(sharedDiscoveryScope, params, providerIds, refresh);
     const discovery = sharedProviderDiscovery.join(key);
     return limitFullModelCatalogBuild(async () => {
       assertCurrent();

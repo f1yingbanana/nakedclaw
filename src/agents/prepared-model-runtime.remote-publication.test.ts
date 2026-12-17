@@ -4,7 +4,7 @@ import {
   getPreparedModelRuntimeTestApi,
   usePreparedModelRuntimeHarness,
 } from "./prepared-model-runtime.test-harness.js";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { dispatchLowLevelChannelReplyFromConfig } from "../auto-reply/reply/dispatch-from-config.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
@@ -483,6 +483,13 @@ it("bounds refresh with two agents while another discovery is held and adopts af
         },
       };
     });
+  // NakedClaw: agents with the same discovery scope share one discovery
+  // (prepared-model-runtime.shared-discovery.ts). "other" names its own model, so
+  // its discovery is its own and holding it leaves the default agent's alone.
+  config.agents!.entries!.other = { model: "custom/remote-other" };
+  onTestFinished(() => {
+    config.agents!.entries!.other = {};
+  });
   await setup();
   const stop = registerPreparedModelRuntimePublicationListener((event) => {
     if (

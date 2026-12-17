@@ -185,10 +185,31 @@ export function preparedModelRuntimeConfigsMatch(
     return true;
   }
   try {
-    return hashRuntimeConfigValue(left) === hashRuntimeConfigValue(right);
+    return hashConfigInReadBatch(left) === hashConfigInReadBatch(right);
   } catch {
     return false;
   }
+}
+
+/**
+ * NakedClaw: a read batch hashes each config object once. A batch catalog read
+ * (`readPreparedGatewayModelCatalogBatch`, run by the session-row projection after
+ * every catalog publication) compares every agent's captured config with the
+ * runtime config; unfrozen configs were stable-stringified on every comparison,
+ * twice per agent per publication, so a key save on a 181-agent world spent half
+ * the main thread here. The batch is synchronous, so no config changes inside it.
+ */
+function hashConfigInReadBatch(config: OpenClawConfig): string {
+  const hashes = activePreparedModelRuntimeConfigHashes;
+  if (!hashes) {
+    return hashRuntimeConfigValue(config);
+  }
+  let hash = hashes.get(config);
+  if (hash === undefined) {
+    hash = hashRuntimeConfigValue(config);
+    hashes.set(config, hash);
+  }
+  return hash;
 }
 
 function stampPreparedModelRuntimeSnapshotConfig(
@@ -298,15 +319,19 @@ type PreparedModelRuntimeReadBatch = WeakMap<
 >;
 
 let activePreparedModelRuntimeReadBatch: PreparedModelRuntimeReadBatch | undefined;
+let activePreparedModelRuntimeConfigHashes: WeakMap<OpenClawConfig, string> | undefined;
 
 /** Reuse configured candidates only during synchronous reads; never publish or yield here. */
 export function withPreparedModelRuntimeReadBatch<T>(read: () => T): T {
   const parent = activePreparedModelRuntimeReadBatch;
+  const parentHashes = activePreparedModelRuntimeConfigHashes;
   activePreparedModelRuntimeReadBatch = new WeakMap();
+  activePreparedModelRuntimeConfigHashes = new WeakMap();
   try {
     return read();
   } finally {
     activePreparedModelRuntimeReadBatch = parent;
+    activePreparedModelRuntimeConfigHashes = parentHashes;
   }
 }
 

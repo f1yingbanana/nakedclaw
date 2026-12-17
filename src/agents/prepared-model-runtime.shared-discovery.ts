@@ -1,27 +1,33 @@
 import { getRuntimeAuthProfileStoreSnapshotRevision } from "./auth-profiles/runtime-snapshots.js";
+import { loadPersistedPluginModelCatalogs } from "./plugin-model-catalog-execution.js";
 import type { PreparedModelRuntimeCatalogAccessParams } from "./prepared-model-runtime.catalog-contract.js";
-import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
-import { fingerprintPreparedRuntimeFacts } from "./prepared-model-runtime.facts.js";
+import {
+  captureModelsJsonContents,
+  fingerprintPreparedRuntimeFacts,
+} from "./prepared-model-runtime.facts.js";
 
 /**
  * NakedClaw: one provider discovery for every agent that would run the same one.
  *
  * Assumptions 6 and 7: no plugin lives in a character's workspace and every agent
  * uses the one shared credential store, so agents with the same config, credentials,
- * model refs and provider scope discover the same catalog. Upstream asks each agent's
- * catalog worker in turn, through one process-wide queue: after a key save, 181
- * agents made 181 identical provider requests one after another, and the agent read
- * last waited over a minute.
+ * model refs, provider scope and agent-folder catalogs (`models.json`, saved plugin
+ * catalogs) discover the same catalog. Upstream asks each agent's catalog worker in
+ * turn, through one process-wide queue: after a key save, 181 agents made 181
+ * identical provider requests one after another, and the agent read last waited over
+ * a minute.
  *
- * Requests that join while a discovery for their key is queued, running or still
- * being consumed share it. Once the last of them has used the result, the next
- * request for that key discovers again, so a later refresh never reads an old answer.
+ * Requests that join while a discovery for their key is queued or running share it.
+ * Once it has settled, a new request discovers again, so a later refresh never reads
+ * an answer that started before it asked.
  */
 export type SharedProviderDiscoveryLease = {
   /**
    * The shared result, or this request's own `run` when nobody started one. A
-   * request whose discovery was superseded (its runtime retired) is not this
-   * request's failure: the next sharer runs its own.
+   * shared discovery that failed is not taken as this request's failure: the worker
+   * that ran it may be the one at fault (retired, overloaded, another generation),
+   * so this request runs its own. Providers that refuse a key still answer, with an
+   * outcome per provider, and are shared.
    */
   load: <T>(
     run: (onRecovery: (error: Error) => void) => Promise<T>,
@@ -38,7 +44,7 @@ type Entry = {
 
 export type SharedProviderDiscovery = {
   join: (key: string) => SharedProviderDiscoveryLease;
-  /** Keys with a lease open, for tests and diagnostics. */
+  /** Keys open to new requests, for tests and diagnostics. */
   size: () => number;
 };
 
@@ -51,6 +57,11 @@ export function createSharedProviderDiscovery(): SharedProviderDiscovery {
       entries.set(key, entry);
       entry.users += 1;
       let released = false;
+      const close = () => {
+        if (entries.get(key) === entry) {
+          entries.delete(key);
+        }
+      };
       const load = async <T>(
         run: (onRecovery: (error: Error) => void) => Promise<T>,
         onRecovery?: (error: Error) => void,
@@ -58,28 +69,36 @@ export function createSharedProviderDiscovery(): SharedProviderDiscovery {
         if (onRecovery) {
           entry.recoveries.add(onRecovery);
         }
-        let running = entry.running as Promise<T> | undefined;
-        const own = running === undefined;
-        if (!running) {
-          running = run((error) => {
-            for (const recover of entry.recoveries) {
-              recover(error);
-            }
-          });
-          entry.running = running;
-        }
         try {
-          return await running;
-        } catch (error) {
-          if (error instanceof PreparedModelRuntimePublicationSupersededError) {
-            if (entry.running === running) {
-              entry.running = undefined;
+          for (;;) {
+            const shared = entry.running as Promise<T> | undefined;
+            if (!shared) {
+              const running = run((error) => {
+                for (const recover of entry.recoveries) {
+                  recover(error);
+                }
+              });
+              entry.running = running;
+              // Settled: who joined before shares it; anyone later starts afresh.
+              void running.then(close, close);
+              try {
+                return await running;
+              } catch (error) {
+                if (entry.running === running) {
+                  entry.running = undefined;
+                }
+                throw error;
+              }
             }
-            if (!own) {
-              return await load(run, onRecovery);
+            try {
+              return await shared;
+            } catch {
+              // Another agent's worker failed: run this one's own.
+              if (entry.running === shared) {
+                entry.running = undefined;
+              }
             }
           }
-          throw error;
         } finally {
           if (onRecovery) {
             entry.recoveries.delete(onRecovery);
@@ -94,8 +113,8 @@ export function createSharedProviderDiscovery(): SharedProviderDiscovery {
           }
           released = true;
           entry.users -= 1;
-          if (entry.users === 0 && entries.get(key) === entry) {
-            entries.delete(key);
+          if (entry.users === 0) {
+            close();
           }
         },
       };
@@ -128,19 +147,27 @@ export function preparedSharedDiscoveryScope(
 }
 
 /**
- * One request's key: the scope, plus what may change between two rounds of
- * requests (a key saved, the remote catalog renewed) and what was asked.
+ * One request's key: the scope, what may change between two rounds of requests (a
+ * key saved, the remote catalog renewed, the agent folder's `models.json` and saved
+ * plugin catalogs, which discovery merges in) and what was asked.
  */
-export function sharedDiscoveryKey(
+export async function sharedDiscoveryKey(
   scope: string,
   params: PreparedModelRuntimeCatalogAccessParams,
   providerIds: readonly string[] | undefined,
   refresh: boolean,
-): string {
+): Promise<string> {
+  const { agentDir } = params.agentFacts.input;
   return fingerprintPreparedRuntimeFacts({
     scope,
     remoteCatalog: params.pluginGeneration.remoteCatalog?.revision ?? null,
-    authRevision: getRuntimeAuthProfileStoreSnapshotRevision(params.agentFacts.input.agentDir),
+    authRevision: getRuntimeAuthProfileStoreSnapshotRevision(agentDir),
+    modelsJson: captureModelsJsonContents(agentDir),
+    pluginCatalogs: await loadPersistedPluginModelCatalogs(
+      agentDir,
+      undefined,
+      params.agentFacts.env,
+    ),
     providerIds: providerIds ?? null,
     refresh,
   });

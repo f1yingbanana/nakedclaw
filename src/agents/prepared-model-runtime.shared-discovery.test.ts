@@ -38,17 +38,33 @@ describe("shared provider discovery", () => {
     expect(await b.load(async () => "for b")).toBe("for b");
   });
 
-  it("shares a failure, so a failing provider is asked once", async () => {
+  it("runs its own discovery when the one it shared failed", async () => {
     const discovery = createSharedProviderDiscovery();
     const leases = [discovery.join("key"), discovery.join("key")];
-    const run = vi.fn(async () => {
-      throw new Error("401");
-    });
-    for (const lease of leases) {
-      await expect(lease.load(run)).rejects.toThrow("401");
+    const run = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(new Error("worker overloaded"))
+      .mockResolvedValueOnce("own catalog");
+    await expect(leases[0].load(run)).rejects.toThrow("worker overloaded");
+    await expect(leases[1].load(run)).resolves.toBe("own catalog");
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it("starts afresh for a request that joins after the discovery settled", async () => {
+    const discovery = createSharedProviderDiscovery();
+    const run = vi.fn(async () => "catalog");
+    const early = discovery.join("key");
+    const waiting = discovery.join("key");
+    await early.load(run);
+    // `waiting` joined before it settled; `late` after, while `waiting` still holds it.
+    const late = discovery.join("key");
+    await waiting.load(run);
+    await late.load(run);
+    expect(run).toHaveBeenCalledTimes(2);
+    for (const lease of [early, waiting, late]) {
       lease.release();
     }
-    expect(run).toHaveBeenCalledTimes(1);
+    expect(discovery.size()).toBe(0);
   });
 
   it("lets the next request run its own when the runner's runtime was superseded", async () => {

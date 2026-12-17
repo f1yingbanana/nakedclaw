@@ -55,6 +55,7 @@ import {
   notifyPreparedModelCatalogPublication,
   notifyPreparedModelRuntimePublication,
 } from "./prepared-model-runtime.publication-events.js";
+import * as shared from "./prepared-model-runtime.shared-discovery.js";
 import { preparedSyntheticAuthProviderScope } from "./prepared-model-runtime.synthetic-auth.js";
 import type {
   PreparedModelCatalogInventory,
@@ -64,6 +65,7 @@ import type {
 
 export const MAX_CONCURRENT_FULL_MODEL_CATALOG_BUILDS = 1;
 const limitFullModelCatalogBuild = pLimit(MAX_CONCURRENT_FULL_MODEL_CATALOG_BUILDS);
+const sharedProviderDiscovery = shared.createSharedProviderDiscovery();
 const MODEL_CATALOG_FOREGROUND_WAIT_MS = 5_000;
 
 export async function createFullModelCatalogAccess(
@@ -264,11 +266,15 @@ export async function createFullModelCatalogAccess(
     params.inventoryOwner.catalogInventory = published.inventory;
     return { previous, current: published, staticCatalog };
   };
+  // NakedClaw: one discovery for every agent that would run the same (assumptions 6, 7).
+  const sharedDiscoveryScope = shared.preparedSharedDiscoveryScope(params, pluginFingerprint);
   const acquireProviderCatalog = async (
     providerIds: readonly string[] | undefined,
     refresh: boolean,
-  ): Promise<CatalogCandidate> =>
-    limitFullModelCatalogBuild(async () => {
+  ): Promise<CatalogCandidate> => {
+    const key = shared.sharedDiscoveryKey(sharedDiscoveryScope, params, providerIds, refresh);
+    const discovery = sharedProviderDiscovery.join(key);
+    return limitFullModelCatalogBuild(async () => {
       assertCurrent();
       const providers = providerIds ?? eligibleProviders;
       const {
@@ -277,10 +283,9 @@ export async function createFullModelCatalogAccess(
         runtimeModels,
         providerExpiries,
         hookRows,
-      } = await worker.loadCatalog(
-        providerIds,
+      } = await discovery.load(
+        (onRecovery) => worker.loadCatalog(providerIds, onRecovery, refresh),
         (error) => attempt.failed(error, providers, "provider"),
-        refresh,
       );
       assertCurrent();
       const scope = new Set(
@@ -353,7 +358,8 @@ export async function createFullModelCatalogAccess(
         configuredRuntimeModels,
         nativeCatalogAcquired: published.nativeCatalogAcquired,
       };
-    });
+    }).finally(discovery.release);
+  };
 
   const acquireNativeCatalog = (
     providerIds?: readonly string[],

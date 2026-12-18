@@ -114,8 +114,10 @@ it.for(["publication", "source", "dispose"] as const)(
         }
         release.resolve();
         if (change === "source") {
-          await expect(reading).rejects.toThrow(/identity changed/);
-          expect(projection.capture(query)).toBeUndefined();
+          // NakedClaw: an agent database's file identity is read at open and trusted while the
+          // connection stays open (nakedclaw skill, assumptions 2 and 3). A file replaced under
+          // a running read is no longer refused; it is detected once the connection closes.
+          await reading;
         } else {
           await reading;
           if (change === "publication") {

@@ -87,6 +87,7 @@ Several would then be data-loss bugs.
 | Plugin index      | A native-admission overlay of the installed index reuses the index's fingerprint (the fingerprint already leaves admissions out).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | —          |
 | Plugin workspace  | In a world with a default workspace, every agent's plugin metadata and registry load for the Gateway's plugin workspace, so agents borrow the Gateway's registry. Applies to `agent` CLI runs in another cwd too.                                                                                                                                                                                                                                                                                                                                                                                                                                                    | 6          |
 | Credentials       | One rule, in every world: an agent directory names the shared store unless a scoped `agent --local` or onboarding run owns it (`resolveRuntimeAuthProfileAgentDir`, `isScopedAuthProfileAgentDir`). `resolveAuthProfileStorePath` applies it where a store is opened and where runtime snapshot keys and secret owner ids are made; other agent databases' auth rows are not read (`sqlite-read.ts`). The secrets snapshot holds one shared entry, recovery no longer refreshes secrets per agent, `secrets apply` targets the shared store once, migration and source checks and display paths name the shared store, and inline API-key failures are not recorded. | 7          |
+| DB identity       | File identity (dev/ino/birthtime) of a database this thread holds open is read once at open and answered from memory by `inspectDatabasePathIdentitySync`, `assertExistingDatabaseIdentity` and `isOpenClawAgentDatabasePathCurrent`, until the connection closes, a SQLite error is reported for the path, or its agent is deleted. Holders that saw different files trust neither.                                                                                                                                                                                                                                                                                 | 2, 3       |
 | Event-loop health | Node's native `monitorEventLoopDelay` replaces a 20 ms JS job on the Gateway scheduler, whose every wake rescanned all scheduled jobs. Health is computed once a second.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | —          |
 
 What these cost us, and how loss is detected now:
@@ -97,8 +98,13 @@ What these cost us, and how loss is detected now:
   release are ignored.
 - **The projection sidecar** (`gateway.state.lock`) is not watched: losing it
   goes unnoticed until restart.
-- **Database file identity** is still `stat`ed on every check; that is what
-  catches OpenClaw's own delete-and-recreate of a database.
+- **Database file identity** is read when a connection opens and trusted while
+  it stays open (`holdDatabaseIdentity`). Trust ends when the last connection to
+  the path closes or is replaced, when a SQLite error is reported for it (main
+  thread or worker reply), and when its agent is deleted; checks then `stat`
+  again. OpenClaw's own delete-and-recreate closes the connections first, and
+  the in-process deletion fences stay. A file replaced by something else under
+  an open connection goes unnoticed until that connection closes.
 - **~145 open databases**: ~3 fds and up to ~2 MB page cache each. Node lifts
   the fd limit at startup (measured 256 → 1,048,575). Shutdown closes them all
   (measured 4.7 s, inside the 10 s native-close reserve). A forced exit leaves

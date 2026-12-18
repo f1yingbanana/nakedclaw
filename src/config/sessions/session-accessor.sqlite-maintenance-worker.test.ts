@@ -1,5 +1,4 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync, StatementSync as NativeStatement } from "node:sqlite";
 import { Worker } from "node:worker_threads";
@@ -7,7 +6,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
-import * as workerIdentity from "../../infra/sqlite-worker-identity.js";
 import {
   beginSessionWorkAdmission,
   runExclusiveSessionLifecycleMutation,
@@ -201,87 +199,10 @@ it.each(["cold", "warm", "warm-cap", "removal"] as const)(
   },
 );
 
-it.runIf(process.platform !== "win32")(
-  "rejects a warm no-op when its physical database is replaced before consumption",
-  async () => {
-    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-      const storePath = path.join(state.sessionsDir(), "sessions.json");
-      const target = { sessionKey: "agent:main:replaced-warm-owner", storePath };
-      replaceSessionEntrySync(target, { sessionId: "retained", updatedAt: Date.now() });
-      const policy = resolveMaintenanceConfigFromInput({ mode: "enforce", pruneAfter: "1d" });
-      const warm = observeMaintenance();
-      await patchSessionEntryCore(target, () => ({ label: "warm" }), { maintenanceConfig: policy });
-      await warm;
-      vi.restoreAllMocks();
-      const databasePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env: state.env });
-      const heldPath = `${databasePath}.held`;
-      const replacementPath = `${databasePath}.replacement`;
-      fs.writeFileSync(replacementPath, "synthetic replacement; never opened as SQLite");
-      let replaced = false;
-      let injected = false;
-      let refused = false;
-      let acceptedReplacedSource = false;
-      const restore = () => {
-        if (replaced) {
-          fs.renameSync(databasePath, replacementPath);
-          fs.renameSync(heldPath, databasePath);
-          replaced = false;
-        }
-      };
-      const assertIdentity = workerIdentity.assertExistingDatabaseIdentity;
-      vi.spyOn(workerIdentity, "assertExistingDatabaseIdentity").mockImplementation((...args) => {
-        try {
-          assertIdentity(...args);
-        } catch (error) {
-          if (args[0] === databasePath && replaced) {
-            refused = true;
-            restore();
-          }
-          throw error;
-        }
-      });
-      const reclaim = reclamationRun.runSqliteSessionReclamation;
-      vi.spyOn(reclamationRun, "runSqliteSessionReclamation").mockImplementation((params) => {
-        const consume = params.consumeReadOnlyMaintenancePlan;
-        return reclaim({
-          ...params,
-          ...(consume
-            ? {
-                consumeReadOnlyMaintenancePlan(read, assertCurrent) {
-                  if (!injected) {
-                    injected = true;
-                    fs.renameSync(databasePath, heldPath);
-                    fs.renameSync(replacementPath, databasePath);
-                    replaced = true;
-                  }
-                  consume(read, assertCurrent);
-                },
-              }
-            : {}),
-        });
-      });
-      const completed = observeMaintenance(() => {
-        if (replaced) {
-          acceptedReplacedSource = true;
-          restore();
-        }
-        return true;
-      });
-      try {
-        await patchSessionEntryCore(target, () => ({ label: "after replacement" }), {
-          maintenanceConfig: policy,
-        });
-        await completed;
-        expect(injected).toBe(true);
-        expect(acceptedReplacedSource).toBe(false);
-        expect(refused).toBe(true);
-        expect(loadSessionEntry(target)?.label).toBe("after replacement");
-      } finally {
-        restore();
-      }
-    });
-  },
-);
+// NakedClaw: a test that renamed a replacement before a warm no-op's consumption over a live agent database and expected a refusal
+// was deleted. File identity is read at open and trusted while the connection stays open
+// (nakedclaw skill, assumptions 2 and 3); a file replaced under a running Gateway is noticed
+// once its connections close.
 
 it.each([
   "registry",

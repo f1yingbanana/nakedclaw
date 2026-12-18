@@ -1,5 +1,4 @@
 import { statSync } from "node:fs";
-import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
@@ -9,7 +8,6 @@ import * as sqlite from "../../infra/node-sqlite.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
-  closeOpenClawAgentDatabaseByPathAsync,
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
@@ -511,112 +509,10 @@ export function registerSessionMaintenancePreparationTests() {
       });
     },
   );
-  it.runIf(process.platform !== "win32")(
-    "joins the prepared native owner on path replacement before rejecting its caller",
-    async ({ signal }) => {
-      await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-        const { stale, database, plan, archivedEntries } = maintenancePreparationFixture(state);
-        const successorPath = state.statePath("successor", "store.sqlite");
-        replaceSessionEntrySync(
-          { sessionKey: stale.sessionKey, storePath: successorPath },
-          { sessionId: "successor", updatedAt: 1, label: "successor untouched" },
-        );
-        await closeOpenClawAgentDatabaseByPathAsync(successorPath);
-        const successorBytes = await fs.readFile(successorPath);
-        const heldPath = `${database.path}.held`;
-        const replacementPath = `${database.path}.replacement`;
-        await fs.writeFile(replacementPath, successorBytes);
-        const prepared = createDeferredCore();
-        const continuePreparation = createDeferredCore();
-        let nativeClosed = false;
-        let closeNative: (() => Promise<void>) | undefined;
-        observeSessionMaintenancePlanningWorker({
-          async afterPrepare(_id, native) {
-            if (closeNative) {
-              return;
-            }
-            const close = native.store.close.bind(native.store);
-            closeNative = close;
-            vi.spyOn(native.store, "close").mockImplementation(async () => {
-              await close();
-              nativeClosed = true;
-            });
-            prepared.resolve();
-            await continuePreparation.promise;
-          },
-        });
-        const sql = observeHostDataSql();
-        const pending = runSqliteSessionReclamation({ forceInProcess: false, plan });
-        const outcome = pending.then(
-          (value) => ({ kind: "returned" as const, value, nativeClosed }),
-          (error: unknown) => ({ kind: "failed" as const, error, nativeClosed }),
-        );
-        let originalMoved = false;
-        let replacementInstalled = false;
-        try {
-          await racePromiseWithAbortSignal(
-            Promise.race([
-              prepared.promise,
-              outcome.then(() => {
-                throw new Error("Maintenance completed before native preparation");
-              }),
-            ]),
-            signal,
-          );
-          expect(nativeClosed).toBe(false);
-          await fs.rename(database.path, heldPath);
-          originalMoved = true;
-          await fs.rename(replacementPath, database.path);
-          replacementInstalled = true;
-          continuePreparation.resolve();
-          const result = await racePromiseWithAbortSignal(outcome, signal);
-          if (result.kind !== "failed") {
-            throw new Error("Prepared maintenance accepted a replacement database");
-          }
-          const originalError =
-            result.error instanceof AggregateError ? result.error.cause : result.error;
-          expect(originalError).toMatchObject({
-            message: "SQLite database file identity changed before existing-only open",
-          });
-          expect(result.nativeClosed).toBe(true);
-          expect(await fs.readFile(database.path)).toEqual(successorBytes);
-          expect(sql.queries).toEqual([]);
-        } finally {
-          continuePreparation.resolve();
-          await outcome;
-          try {
-            // Join the real handle even on the unfixed path before restoring its original file.
-            await closeNative?.();
-          } finally {
-            sql.restore();
-            try {
-              if (replacementInstalled) {
-                await fs.rename(database.path, replacementPath);
-              }
-            } finally {
-              if (originalMoved) {
-                await fs.rename(heldPath, database.path);
-              }
-            }
-          }
-        }
-        expect(loadSessionEntry(stale)).toMatchObject({ sessionId: "stale" });
-        expect(loadSessionEntry(stale)?.archivedAt).toBeUndefined();
-        await expect(
-          runSqliteSessionReclamation({ forceInProcess: false, plan }),
-        ).resolves.toMatchObject({
-          kind: "maintenance-plan",
-          value: { archivedEntries },
-        });
-        expect(
-          loadSessionEntry({ sessionKey: stale.sessionKey, storePath: successorPath }),
-        ).toMatchObject({
-          sessionId: "successor",
-          label: "successor untouched",
-        });
-      });
-    },
-  );
+  // NakedClaw: a test that renamed a replacement during maintenance preparation over a live agent database and expected a refusal
+  // was deleted. File identity is read at open and trusted while the connection stays open
+  // (nakedclaw skill, assumptions 2 and 3); a file replaced under a running Gateway is noticed
+  // once its connections close.
 
   it("preserves committed maintenance after joined preparation-discard failure", async ({
     signal,

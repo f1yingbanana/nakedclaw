@@ -23,6 +23,7 @@ import {
   type SqliteWorkerReply,
   type SqliteWorkerRequest,
 } from "./sqlite-worker-contract.js";
+import { distrustDatabaseIdentity } from "./sqlite-worker-identity.js";
 import { createSqliteWorkerOperationAdmission } from "./sqlite-worker-operation-admission.js";
 import type { SqliteWorkerOperationSettlement } from "./sqlite-worker-operation-settlement.js";
 import {
@@ -272,6 +273,10 @@ function decodeSqliteWorkerReplyError(
   return failure;
 }
 
+function isSqliteFailure(error: Extract<SqliteWorkerReply, { ok: false }>["error"]): boolean {
+  return /sqlite/iu.test(`${error.name} ${String(error.code ?? "")}`);
+}
+
 function decodeSqliteWorkerCleanupError(payload: OpenClawStateWorkerErrorPayload): Error {
   const failure = new Error("SQLite worker native cleanup failed");
   retainOpenClawStateWorkerErrorPayload(failure, payload);
@@ -298,7 +303,9 @@ export type SqliteWorkerReplyOwner = {
 
 export function receiveSqliteWorkerReply(
   slot: Pick<Slot, "current" | "failed"> & {
-    actors: ReadonlySet<Pick<Actor, "id" | "closeReceipt">>;
+    actors: ReadonlySet<
+      Pick<Actor, "id" | "closeReceipt"> & Partial<Pick<Actor, "databasePath" | "pathReferences">>
+    >;
     worker: Pick<Slot["worker"], "postMessage">;
   },
   reply: SqliteWorkerReply,
@@ -310,6 +317,19 @@ export function receiveSqliteWorkerReply(
     return;
   }
   if (!reply.ok) {
+    if (isSqliteFailure(reply.error)) {
+      // NakedClaw: a SQLite error ends trust in the file identities read at open.
+      const actor = [...slot.actors].find((candidate) => candidate.id === job.request.actor);
+      for (const pathname of [
+        actor?.databasePath,
+        job.request.stateDatabasePath,
+        ...(actor?.pathReferences?.keys() ?? []),
+      ]) {
+        if (pathname) {
+          distrustDatabaseIdentity(pathname);
+        }
+      }
+    }
     if (reply.cleanupFailure && job.nativeDispatched && !reply.retire) {
       const admission = job.operationAdmission?.admission;
       const failure =

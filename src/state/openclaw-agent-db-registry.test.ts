@@ -60,10 +60,12 @@ describe("agent database alias observation", () => {
 
   it("does not cache a missing-path comparison when its probe cannot be cleaned", () => {
     const stateDir = fs.realpathSync(tempDirs.make("openclaw-alias-cleanup-"));
+    // NakedClaw: distinct plain-ASCII names answer without a probe; `~` (a Windows short-name
+    // form) still takes it.
     const compare = () =>
       isSameOpenClawAgentDatabasePath(
         path.join(stateDir, "a", "alpha.sqlite"),
-        path.join(stateDir, "a", "bravo.sqlite"),
+        path.join(stateDir, "a", "bravo~1.sqlite"),
       );
     const removeDirectory = fs.rmdirSync;
     let preservedProbe = "";

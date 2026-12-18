@@ -114,6 +114,20 @@ type AgentDatabasePathIdentity = { lexicalPath: string } & (
 
 const missingSuffixAliasCache = new Map<string, boolean>();
 
+/**
+ * NakedClaw: printable-ASCII names that differ even ignoring case cannot alias on any
+ * filesystem, so the session-store dedupe (every target against every group) needs neither
+ * a probe nor a cache key for them. Windows short names (`~`), stream names (`:`) and
+ * trailing dots or spaces can alias otherwise and still take the probe.
+ */
+function cannotAliasAsciiSuffixes(left: string, right: string): boolean {
+  const plain = (value: string) =>
+    /^[\x20-\x7e]*$/u.test(value) &&
+    !/[~:]/u.test(value) &&
+    value.split(/[\\/]/u).every((segment) => !/[. ]$/u.test(segment));
+  return plain(left) && plain(right) && left.toLowerCase() !== right.toLowerCase();
+}
+
 function shouldProbeUnicodeCaseVariants(left: string, right: string): boolean {
   const hasNonAscii = (value: string) =>
     value.split("").some((character) => character.charCodeAt(0) > 0x7f);
@@ -143,6 +157,9 @@ function areMissingSuffixAliases(params: {
 }): boolean {
   if (params.left === params.right) {
     return true;
+  }
+  if (cannotAliasAsciiSuffixes(params.left, params.right)) {
+    return false;
   }
   const leftSegments = params.left.split(path.sep);
   const rightSegments = params.right.split(path.sep);

@@ -17,6 +17,7 @@ import {
   queryErrorHandlerByDatabase,
 } from "./kysely-sync-cache-state.js";
 import { captureSqliteReaderOwner, retainSqliteReader } from "./sqlite-reader-lifecycle.js";
+import { distrustDatabaseIdentity } from "./sqlite-worker-identity.js";
 
 // Node 24.20 and 26.6 fixed all() column counts after statement reprepare (nodejs/node#64219).
 const nodeVersion = parseNodeReleaseVersion(process.versions.node);
@@ -75,6 +76,11 @@ export function sqliteStringSetEntries(
 
 function reportNodeSqliteKyselyQueryError(db: DatabaseSync, error: unknown): void {
   try {
+    // NakedClaw: a SQLite error ends trust in the file identity read at open.
+    const location = db.location();
+    if (location) {
+      distrustDatabaseIdentity(location);
+    }
     queryErrorHandlerByDatabase.get(db)?.(error);
   } catch {
     // Lifecycle cleanup must never replace the database error seen by the caller.

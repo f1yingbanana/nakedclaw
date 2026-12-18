@@ -1,6 +1,7 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { distrustDatabaseIdentity } from "./sqlite-worker-identity.js";
 
 export type AgentDatabaseReadCandidate = { path: string; scope?: "sibling-family" };
 
@@ -90,6 +91,8 @@ export async function applyAgentDatabaseReaderRequest(
   if (request.deleted) {
     for (const candidate of request.candidates) {
       readers.deleted.set(path.resolve(candidate.path), request.agentId);
+      // NakedClaw: a deleted agent's files are checked again, not trusted from open.
+      distrustDatabaseIdentity(candidate.path);
     }
   }
   const retainedPaths = request.deleted

@@ -1,6 +1,7 @@
 import { realpathSync, statSync, type BigIntStats } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { memoizeStatePathResolver } from "./boundary-path.js";
 import { hasErrnoCode } from "./errno.js";
 import { normalizeWindowsPathPreservingCase } from "./path-guards.js";
@@ -120,11 +121,88 @@ export const resolveDatabasePathKey = memoizeStatePathResolver((databasePath) =>
   }
 });
 
+type HeldDatabaseIdentity = {
+  identity: DatabasePathIdentity;
+  holders: number;
+  trusted: boolean;
+};
+
+const heldIdentities = resolveGlobalSingleton(
+  Symbol.for("openclaw.heldDatabaseIdentities"),
+  () => new Map<string, HeldDatabaseIdentity>(),
+);
+
+/**
+ * NakedClaw: a database this thread holds open keeps the file identity read when
+ * it opened. Identity checks by its path compare with that instead of `stat`ing
+ * the file on every operation (nakedclaw skill, assumptions 2 and 3: nothing
+ * else replaces a file under a running Gateway). Trust ends when the last holder
+ * closes, when a SQLite error is reported for the path, and when its agent is
+ * deleted; the next check then reads the file again. Two holders that saw
+ * different files trust neither.
+ */
+export function holdDatabaseIdentity(
+  paths: readonly string[],
+  identity: DatabasePathIdentity,
+): () => void {
+  if (!identity.key.startsWith("file:")) {
+    return () => {};
+  }
+  const keys = [...new Set(paths.map((pathname) => path.resolve(pathname)))];
+  for (const key of keys) {
+    const held = heldIdentities.get(key);
+    if (!held) {
+      heldIdentities.set(key, { identity, holders: 1, trusted: true });
+      continue;
+    }
+    held.holders += 1;
+    if (
+      held.identity.key !== identity.key ||
+      held.identity.birthtime !== identity.birthtime ||
+      held.identity.canonicalPath !== identity.canonicalPath
+    ) {
+      held.trusted = false;
+    }
+  }
+  let released = false;
+  return () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    for (const key of keys) {
+      const held = heldIdentities.get(key);
+      if (held && --held.holders <= 0) {
+        heldIdentities.delete(key);
+      }
+    }
+  };
+}
+
+/** Stop trusting a held identity until every holder has closed and the file is opened again. */
+export function distrustDatabaseIdentity(databasePath: string): void {
+  const held = heldIdentities.get(path.resolve(databasePath));
+  if (held) {
+    held.trusted = false;
+  }
+}
+
+export function findTrustedDatabaseIdentity(
+  databasePath: string,
+): DatabasePathIdentity | undefined {
+  const held = heldIdentities.get(path.resolve(databasePath));
+  return held?.trusted ? held.identity : undefined;
+}
+
 /** Inspect a native-owner path without replacing its diagnostic for a non-file target. */
 export function inspectDatabasePathIdentitySync(
   databasePath: string,
 ): DatabasePathIdentity | undefined {
   const resolvedPath = path.resolve(databasePath);
+  const trusted = findTrustedDatabaseIdentity(resolvedPath);
+  if (trusted) {
+    return trusted;
+  }
   let file: BigIntStats | undefined;
   try {
     file = statSync(resolvedPath, { bigint: true });
@@ -219,6 +297,16 @@ export function assertExistingDatabaseIdentity(
   expected: string,
   expectedBirthtime?: string,
 ): void {
+  const trusted = findTrustedDatabaseIdentity(databasePath);
+  if (trusted) {
+    if (
+      trusted.key !== expected ||
+      (expectedBirthtime !== undefined && trusted.birthtime !== expectedBirthtime)
+    ) {
+      throw new Error("SQLite database file identity changed before existing-only open");
+    }
+    return;
+  }
   assertDatabaseFileIdentity(statSync(databasePath, { bigint: true }), {
     key: expected,
     birthtime: expectedBirthtime,

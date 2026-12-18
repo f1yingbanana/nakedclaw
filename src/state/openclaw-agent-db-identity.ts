@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
+import { registerNodeSqliteDisposeCallback } from "../infra/kysely-sync-cache-state.js";
 import {
+  findTrustedDatabaseIdentity,
+  holdDatabaseIdentity,
   normalizeDatabasePath,
   readDatabasePathIdentitySync,
   type DatabaseFileIdentity,
@@ -41,6 +44,13 @@ export function registerOpenClawAgentDatabaseIdentity(db: DatabaseSync): void {
     filename,
     canonicalPath: file?.canonicalPath ?? filename,
   });
+  if (file) {
+    // NakedClaw: identity is read here once and trusted while this connection is open.
+    registerNodeSqliteDisposeCallback(
+      db,
+      holdDatabaseIdentity([filename, file.canonicalPath], file),
+    );
+  }
 }
 
 /** Reuse facts captured at open; aliases must never be resolved again at a handoff. */
@@ -70,6 +80,10 @@ export function isOpenClawAgentDatabasePathCurrent(
   }
   if (normalizeDatabasePath(database.db.location() ?? "") !== filename) {
     return false;
+  }
+  const trusted = findTrustedDatabaseIdentity(database.path);
+  if (trusted) {
+    return trusted.key === `file:${identity}`;
   }
   const current = statSync(database.path, { bigint: true, throwIfNoEntry: false });
   return current !== undefined && identity === `${current.dev}:${current.ino}`;

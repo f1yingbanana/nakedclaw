@@ -40,7 +40,7 @@ describe("shared provider discovery", () => {
 
   it("runs its own discovery when the one it shared failed", async () => {
     const discovery = createSharedProviderDiscovery();
-    const leases = [discovery.join("key"), discovery.join("key")];
+    const leases = [discovery.join("key"), discovery.join("key")] as const;
     const run = vi
       .fn<() => Promise<string>>()
       .mockRejectedValueOnce(new Error("worker overloaded"))

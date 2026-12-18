@@ -62,22 +62,10 @@ export function preparedModelRuntimeWorkspaceFactsKey(input: PreparedModelRuntim
   });
 }
 
-/**
- * The plugin workspace a prepared load uses. The Gateway's config-wide metadata names its first
- * agent's workspace, while both the Gateway and prepared loads load plugins for
- * `agents.defaults.workspace` when it is set (`resolvePreparedPluginWorkspaceDir`).
- */
-function preparedPluginLoadWorkspaceDir(
-  input: PreparedInboundRegistryInput,
-  metadataSnapshot: PluginMetadataSnapshot,
-): string | undefined {
-  return resolvePreparedPluginWorkspaceDir(input, input.env) ?? metadataSnapshot.workspaceDir;
-}
-
 /** Gateway-hosted prepared loads borrow unchanged instances from the live Gateway registry. */
 function resolveLendingGatewayRegistry(
   input: PreparedInboundRegistryInput,
-  metadataSnapshot: PluginMetadataSnapshot,
+  workspaceDir: string | undefined,
 ): PluginRegistry | undefined {
   if (input.allowGatewaySubagentBinding !== true || input.env !== undefined) {
     return undefined;
@@ -88,9 +76,7 @@ function resolveLendingGatewayRegistry(
   const registry = requestRegistry && getPluginRegistryGatewayOwner(requestRegistry)?.current();
   // Compare the workspace this load would use, not the snapshot's: with one workspace per agent
   // under the Gateway's, the snapshot never matched, and every Gateway loaded each plugin twice.
-  return registry &&
-    getPluginRuntimeLoadContext(registry)?.workspaceDir ===
-      preparedPluginLoadWorkspaceDir(input, metadataSnapshot)
+  return registry && getPluginRuntimeLoadContext(registry)?.workspaceDir === workspaceDir
     ? registry
     : undefined;
 }
@@ -103,7 +89,11 @@ export function loadPreparedInboundPluginRegistry(
   onPrimaryRegistry?: (registry: PluginRegistry) => void,
 ): PluginRegistry {
   const pluginWorkspaceDir = resolvePreparedPluginWorkspaceDir(input, input.env);
-  const gatewayRegistry = resolveLendingGatewayRegistry(input, metadataSnapshot);
+  // The Gateway's config-wide metadata names its first agent's workspace, while a world with
+  // `agents.defaults.workspace` loads plugins for the Gateway's workspace (the sole or default
+  // agent's, else the default workspace). Compare and reuse by the workspace this load uses.
+  const loadWorkspaceDir = pluginWorkspaceDir ?? metadataSnapshot.workspaceDir;
+  const gatewayRegistry = resolveLendingGatewayRegistry(input, loadWorkspaceDir);
   // Registry-owned facts survive an outer reload cache without allowing stale
   // metadata or changed activation inputs to reuse already-registered callbacks.
   const reusableGatewayRegistry =
@@ -111,7 +101,7 @@ export function loadPreparedInboundPluginRegistry(
     getReusablePluginRuntimeActivation(gatewayRegistry, {
       config: input.config,
       env: process.env,
-      workspaceDir: preparedPluginLoadWorkspaceDir(input, metadataSnapshot),
+      workspaceDir: loadWorkspaceDir,
       metadataSnapshot,
     }) &&
     listRuntimePluginIdsFromRegistry(gatewayRegistry).every(
@@ -135,7 +125,11 @@ export function loadPreparedInboundPluginRegistry(
       onPrimaryRegistry,
     );
   if (reusableGatewayRegistry) {
+    // The Gateway owns its registry's load context, already proved to match above. Rewriting it
+    // with this agent's snapshot would name the first agent's workspace, and every later
+    // prepared load would miss the loan and load each plugin again.
     onPrimaryRegistry?.(reusableGatewayRegistry);
+    return reusableGatewayRegistry;
   }
   prepareOwnedPluginLoadContext(input, input.env ?? process.env, registry, metadataSnapshot, true);
   return registry;
@@ -244,7 +238,10 @@ export function prepareWorkspacePluginRegistries(
             ...(preferBuiltPluginArtifacts ? { preferBuiltPluginArtifacts: true } : {}),
             selections: input.runtimePluginSelections,
             configuredHarnessRuntimes: getConfiguredHarnessRuntimes?.(),
-            borrowRegistry: resolveLendingGatewayRegistry(input, metadataSnapshot),
+            borrowRegistry: resolveLendingGatewayRegistry(
+              input,
+              pluginWorkspaceDir ?? metadataSnapshot.workspaceDir,
+            ),
           },
           (source) => {
             loadedPrimaryRegistry =

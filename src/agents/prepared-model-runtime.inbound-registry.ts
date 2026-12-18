@@ -62,6 +62,18 @@ export function preparedModelRuntimeWorkspaceFactsKey(input: PreparedModelRuntim
   });
 }
 
+/**
+ * The plugin workspace a prepared load uses. The Gateway's config-wide metadata names its first
+ * agent's workspace, while both the Gateway and prepared loads load plugins for
+ * `agents.defaults.workspace` when it is set (`resolvePreparedPluginWorkspaceDir`).
+ */
+function preparedPluginLoadWorkspaceDir(
+  input: PreparedInboundRegistryInput,
+  metadataSnapshot: PluginMetadataSnapshot,
+): string | undefined {
+  return resolvePreparedPluginWorkspaceDir(input, input.env) ?? metadataSnapshot.workspaceDir;
+}
+
 /** Gateway-hosted prepared loads borrow unchanged instances from the live Gateway registry. */
 function resolveLendingGatewayRegistry(
   input: PreparedInboundRegistryInput,
@@ -74,8 +86,11 @@ function resolveLendingGatewayRegistry(
   // A process-active sibling with matching files is not this caller's runtime owner.
   const requestRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
   const registry = requestRegistry && getPluginRegistryGatewayOwner(requestRegistry)?.current();
+  // Compare the workspace this load would use, not the snapshot's: with one workspace per agent
+  // under the Gateway's, the snapshot never matched, and every Gateway loaded each plugin twice.
   return registry &&
-    getPluginRuntimeLoadContext(registry)?.workspaceDir === metadataSnapshot.workspaceDir
+    getPluginRuntimeLoadContext(registry)?.workspaceDir ===
+      preparedPluginLoadWorkspaceDir(input, metadataSnapshot)
     ? registry
     : undefined;
 }
@@ -96,7 +111,7 @@ export function loadPreparedInboundPluginRegistry(
     getReusablePluginRuntimeActivation(gatewayRegistry, {
       config: input.config,
       env: process.env,
-      workspaceDir: metadataSnapshot.workspaceDir,
+      workspaceDir: preparedPluginLoadWorkspaceDir(input, metadataSnapshot),
       metadataSnapshot,
     }) &&
     listRuntimePluginIdsFromRegistry(gatewayRegistry).every(

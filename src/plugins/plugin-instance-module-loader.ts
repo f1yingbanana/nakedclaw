@@ -1,5 +1,10 @@
 import fs from "node:fs";
-import Module, { createRequire, isBuiltin } from "node:module";
+import Module, {
+  createRequire,
+  isBuiltin,
+  type ResolveFnOutput,
+  type ResolveHookContext,
+} from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isMainThread, workerData } from "node:worker_threads";
@@ -53,6 +58,25 @@ type RetainedNativeEsm = {
 const retainedNativeEsmModules = resolveGlobalMap<string, RetainedNativeEsm>(
   Symbol.for("openclaw.retainedNativeEsmPluginModules"),
 );
+
+/** Bounds one instance's remembered resolutions; code-defined imports stay far below it. */
+const MAX_REMEMBERED_RESOLUTIONS = 20_000;
+const invocationKeys = new WeakMap<object, number>();
+let nextInvocationKey = 1;
+
+/** Hooks later in the chain may answer by the invoking instance, so it is part of the key. */
+function invocationKey(): number {
+  const instance = pluginInstanceInvocation.getStore()?.instance;
+  if (!instance) {
+    return 0;
+  }
+  let key = invocationKeys.get(instance);
+  if (key === undefined) {
+    key = nextInvocationKey++;
+    invocationKeys.set(instance, key);
+  }
+  return key;
+}
 
 function retainedNativeEsmFor(
   params: PluginInstanceModuleLoaderParams,
@@ -387,227 +411,252 @@ export function bindPluginInstanceModuleLoader(params: PluginInstanceModuleLoade
       return build.resolve(filename, mode, nativeFormat);
     });
   };
+  // NakedClaw: plugins never reload in a Kazusa Gateway (nakedclaw skill, assumption 6), so a
+  // resolution stays valid for this instance's lifetime. Every dynamic import in the process
+  // passes through this hook, including lazy runtime imports on hot paths.
+  const resolutions = new Map<string, ReturnType<typeof resolvePluginModule>>();
   const hooks = Module.registerHooks({
     resolve(specifier, context, nextResolve) {
       if (retained && !ownsNativeEsmResolution(retained, params.instance)) {
         return nextResolve(specifier, context);
       }
-      // Lazy native imports outlive the binding call. Only this graph's importers
-      // borrow its SDK alias cache; callbacks may otherwise use a newer registry.
-      const parent = context.parentURL;
-      const parentEntry = parent?.startsWith("file:")
-        ? sourceForOutput(fileURLToPath(parent))
+      const memoizable =
+        !resolvingPaths &&
+        !specifier.startsWith(PLUGIN_SOURCE_RESOLVE_PREFIX) &&
+        !specifier.startsWith("data:") &&
+        resolutions.size < MAX_REMEMBERED_RESOLUTIONS;
+      const key = memoizable
+        ? `${invocationKey()}\0${specifier}\0${context.parentURL ?? ""}\0${context.conditions.join(",")}\0${
+            context.importAttributes ? JSON.stringify(context.importAttributes) : ""
+          }`
         : undefined;
-      const parentSource = parentEntry?.source;
-      const parentRoot = parentSource && artifact.moduleRoot(parentSource);
-      const resolverSource =
-        parentEntry?.generated && parentSource && artifact.sourceForCaptured(parentSource);
-      // Generated helpers forward Jiti-only resolver options through this instance's owner.
-      // Resolve-only replies carry no module execution or new global callback lifetime.
-      if (
-        resolverSource &&
-        parentSource &&
-        parentRoot &&
-        specifier.startsWith(PLUGIN_SOURCE_RESOLVE_PREFIX)
-      ) {
-        return params.instance.run(() => {
-          const requestJson = decodeURIComponent(
-            specifier.slice(PLUGIN_SOURCE_RESOLVE_PREFIX.length),
-          );
-          // SAFETY: Generated resolver requests always encode this request/options tuple.
-          const [request, options] = JSON.parse(requestJson) as [
-            string,
-            string | JitiResolveOptions,
-          ];
-          const query = typeof options === "string" ? { parentURL: options } : options;
-          includeSources(artifact.prepareDependency(parentSource, request));
-          let paths = pathResolvers.get(parentSource);
-          if (!paths) {
-            paths = createPaths(resolverSource, entryPaths.resolver.options);
-            pathResolvers.set(parentSource, paths);
-          }
-          const value = paths.resolver.esmResolve(request, {
-            parentURL: pathToFileURL(parentSource),
-            ...query,
-          });
-          return {
-            shortCircuit: true,
-            url: "data:application/json," + encodeURIComponent(JSON.stringify({ value })),
-          };
-        });
+      const remembered = key === undefined ? undefined : resolutions.get(key);
+      if (remembered) {
+        // The remembered answer already includes every later hook's, so the chain stops here.
+        return { ...remembered, shortCircuit: true };
       }
-      // Generated files resolve imports from their captured source's package and directory.
-      const nativeContext =
-        parentSource && parentRoot
-          ? { ...context, parentURL: pathToFileURL(parentSource).href }
-          : context;
-      const sourceMode = !parentRoot
-        ? undefined
-        : parentEntry?.mode && parentEntry.mode !== "native"
-          ? context.conditions.includes("require")
-            ? "sync"
-            : "async"
-          : "native";
-      let resolved =
-        parentSource && parentRoot
-          ? params.instance.run(() =>
-              withPluginCache(cache, () => {
-                if (
-                  tsconfigPaths &&
-                  !resolvingPaths &&
-                  !isBuiltin(specifier) &&
-                  !isPluginSdkAliasSpecifier(specifier) &&
-                  !specifier.startsWith(".") &&
-                  !specifier.startsWith("file:") &&
-                  !path.isAbsolute(specifier)
-                ) {
-                  let paths = pathResolvers.get(parentSource);
-                  if (!paths) {
-                    const original = artifact.sourceForCaptured(parentSource);
-                    if (!original) {
-                      return nextResolve(specifier, nativeContext);
-                    }
-                    paths = createPaths(original, entryPaths.resolver.options);
-                    pathResolvers.set(parentSource, paths);
-                  }
-                  const key = JSON.stringify([specifier, context.conditions]);
-                  if (!paths.targets.has(key)) {
-                    // Jiti's resolution-only native fallback can reenter these same Node hooks.
-                    resolvingPaths = true;
-                    try {
-                      paths.targets.set(
-                        key,
-                        paths.resolver.esmResolve(specifier, {
-                          parentURL: pathToFileURL(parentSource),
-                          conditions: [...context.conditions],
-                          try: true,
-                        }),
-                      );
-                    } finally {
-                      resolvingPaths = false;
-                    }
-                  }
-                  const target = paths.targets.get(key);
-                  if (target?.startsWith("file:")) {
-                    const filename = fileURLToPath(target);
-                    const captured = artifact.hasSource(filename)
-                      ? artifact.resolve(filename)
-                      : filename;
-                    if (artifact.sourceForCaptured(captured)) {
-                      return { shortCircuit: true, url: pathToFileURL(captured).href };
-                    }
-                  }
-                }
-                const key = JSON.stringify([parentSource, specifier, context.conditions]);
-                const demanded = demandedModules.get(key);
-                if (demanded) {
-                  if ("error" in demanded) {
-                    throw demanded.error;
-                  }
-                  return { shortCircuit: true, url: demanded.url };
-                }
-                // A captured ancestor can contain another version; prepare this importer's lookup first.
-                includeSources(artifact.prepareDependency(parentSource, specifier));
-                let resolutionFailure: unknown;
-                try {
-                  const native = nextResolve(specifier, nativeContext);
-                  if (
-                    !(specifier.startsWith("file:") || path.isAbsolute(specifier)) ||
-                    !native.url.startsWith("file:") ||
-                    artifact.moduleRoot(sourceForOutput(fileURLToPath(native.url)).source) ||
-                    // Resolved SDK URLs keep host identity just like their public specifiers.
-                    aliases.sdkRoots.some((root) => isPathInside(root, fileURLToPath(native.url)))
-                  ) {
-                    return native;
-                  }
-                  resolutionFailure = new Error(`Plugin module ${specifier} was not captured`);
-                } catch (error) {
-                  if (
-                    isBuiltin(specifier) ||
-                    isPluginSdkAliasSpecifier(specifier) ||
-                    !(error instanceof Error) ||
-                    !("code" in error) ||
-                    (error.code !== "MODULE_NOT_FOUND" && error.code !== "ERR_MODULE_NOT_FOUND")
-                  ) {
-                    throw error;
-                  }
-                  resolutionFailure = error;
-                }
-                try {
-                  const captured = artifact.captureModule(
-                    parentSource,
-                    specifier,
-                    context.conditions,
-                  );
-                  if (!captured) {
-                    throw resolutionFailure;
-                  }
-                  includeSources(captured.additions);
-                  if ("retryNative" in captured) {
-                    const native = nextResolve(specifier, nativeContext);
-                    demandedModules.set(key, { url: native.url });
-                    return native;
-                  }
-                  const filename = fileURLToPath(captured.target);
-                  const target =
-                    (isPluginSourceModulePath(filename) || filename.endsWith(".jsx")) &&
-                    artifact.moduleRoot(filename)
-                      ? prepareSource(
-                          filename,
-                          sourceMode,
-                          sourceMode === "native"
-                            ? nextResolve(
-                                context.conditions.includes("require")
-                                  ? filename
-                                  : pathToFileURL(filename).href,
-                                nativeContext,
-                              ).format
-                            : undefined,
-                        )
-                      : filename;
-                  captured.target.pathname = pathToFileURL(target).pathname;
-                  const url = captured.target.href;
-                  demandedModules.set(key, { url });
-                  return { shortCircuit: true, url };
-                } catch (captureError) {
-                  demandedModules.set(key, { error: captureError });
-                  throw captureError;
-                }
-              }),
-            )
-          : nextResolve(specifier, nativeContext);
-      if (resolved.url.startsWith("file:")) {
-        const resolvedFilename = fileURLToPath(resolved.url);
-        const entry = sourceForOutput(resolvedFilename);
-        const filename = entry.generated ? resolvedFilename : entry.source;
-        const attributes = resolved.importAttributes ?? context.importAttributes;
-        if (
-          filename.endsWith(".json") &&
-          parentRoot &&
-          parentEntry?.mode &&
-          (resolved.format === undefined || resolved.format === "json") &&
-          attributes &&
-          !Object.hasOwn(attributes, "type")
-        ) {
-          resolved = { ...resolved, importAttributes: { ...attributes, type: "json" } };
-        }
-        artifact.assertModuleAvailable(filename);
-        const additions = artifact.prepareModule(filename);
-        includeSources(additions);
-        if (
-          (isPluginSourceModulePath(filename) || filename.endsWith(".jsx")) &&
-          artifact.moduleRoot(filename)
-        ) {
-          const url = new URL(resolved.url);
-          url.pathname = pathToFileURL(
-            prepareSource(filename, sourceMode, resolved.format),
-          ).pathname;
-          return { ...resolved, url: url.href };
-        }
+      const resolved = resolvePluginModule(specifier, context, nextResolve);
+      if (key !== undefined) {
+        resolutions.set(key, { ...resolved });
       }
       return resolved;
     },
   });
+  function resolvePluginModule(
+    specifier: string,
+    context: ResolveHookContext,
+    nextResolve: (specifier: string, context?: Partial<ResolveHookContext>) => ResolveFnOutput,
+  ): ResolveFnOutput {
+    // Lazy native imports outlive the binding call. Only this graph's importers
+    // borrow its SDK alias cache; callbacks may otherwise use a newer registry.
+    const parent = context.parentURL;
+    const parentEntry = parent?.startsWith("file:")
+      ? sourceForOutput(fileURLToPath(parent))
+      : undefined;
+    const parentSource = parentEntry?.source;
+    const parentRoot = parentSource && artifact.moduleRoot(parentSource);
+    const resolverSource =
+      parentEntry?.generated && parentSource && artifact.sourceForCaptured(parentSource);
+    // Generated helpers forward Jiti-only resolver options through this instance's owner.
+    // Resolve-only replies carry no module execution or new global callback lifetime.
+    if (
+      resolverSource &&
+      parentSource &&
+      parentRoot &&
+      specifier.startsWith(PLUGIN_SOURCE_RESOLVE_PREFIX)
+    ) {
+      return params.instance.run(() => {
+        const requestJson = decodeURIComponent(
+          specifier.slice(PLUGIN_SOURCE_RESOLVE_PREFIX.length),
+        );
+        // SAFETY: Generated resolver requests always encode this request/options tuple.
+        const [request, options] = JSON.parse(requestJson) as [string, string | JitiResolveOptions];
+        const query = typeof options === "string" ? { parentURL: options } : options;
+        includeSources(artifact.prepareDependency(parentSource, request));
+        let paths = pathResolvers.get(parentSource);
+        if (!paths) {
+          paths = createPaths(resolverSource, entryPaths.resolver.options);
+          pathResolvers.set(parentSource, paths);
+        }
+        const value = paths.resolver.esmResolve(request, {
+          parentURL: pathToFileURL(parentSource),
+          ...query,
+        });
+        return {
+          shortCircuit: true,
+          url: "data:application/json," + encodeURIComponent(JSON.stringify({ value })),
+        };
+      });
+    }
+    // Generated files resolve imports from their captured source's package and directory.
+    const nativeContext =
+      parentSource && parentRoot
+        ? { ...context, parentURL: pathToFileURL(parentSource).href }
+        : context;
+    const sourceMode = !parentRoot
+      ? undefined
+      : parentEntry?.mode && parentEntry.mode !== "native"
+        ? context.conditions.includes("require")
+          ? "sync"
+          : "async"
+        : "native";
+    let resolved =
+      parentSource && parentRoot
+        ? params.instance.run(() =>
+            withPluginCache(cache, () => {
+              if (
+                tsconfigPaths &&
+                !resolvingPaths &&
+                !isBuiltin(specifier) &&
+                !isPluginSdkAliasSpecifier(specifier) &&
+                !specifier.startsWith(".") &&
+                !specifier.startsWith("file:") &&
+                !path.isAbsolute(specifier)
+              ) {
+                let paths = pathResolvers.get(parentSource);
+                if (!paths) {
+                  const original = artifact.sourceForCaptured(parentSource);
+                  if (!original) {
+                    return nextResolve(specifier, nativeContext);
+                  }
+                  paths = createPaths(original, entryPaths.resolver.options);
+                  pathResolvers.set(parentSource, paths);
+                }
+                const key = JSON.stringify([specifier, context.conditions]);
+                if (!paths.targets.has(key)) {
+                  // Jiti's resolution-only native fallback can reenter these same Node hooks.
+                  resolvingPaths = true;
+                  try {
+                    paths.targets.set(
+                      key,
+                      paths.resolver.esmResolve(specifier, {
+                        parentURL: pathToFileURL(parentSource),
+                        conditions: [...context.conditions],
+                        try: true,
+                      }),
+                    );
+                  } finally {
+                    resolvingPaths = false;
+                  }
+                }
+                const target = paths.targets.get(key);
+                if (target?.startsWith("file:")) {
+                  const filename = fileURLToPath(target);
+                  const captured = artifact.hasSource(filename)
+                    ? artifact.resolve(filename)
+                    : filename;
+                  if (artifact.sourceForCaptured(captured)) {
+                    return { shortCircuit: true, url: pathToFileURL(captured).href };
+                  }
+                }
+              }
+              const key = JSON.stringify([parentSource, specifier, context.conditions]);
+              const demanded = demandedModules.get(key);
+              if (demanded) {
+                if ("error" in demanded) {
+                  throw demanded.error;
+                }
+                return { shortCircuit: true, url: demanded.url };
+              }
+              // A captured ancestor can contain another version; prepare this importer's lookup first.
+              includeSources(artifact.prepareDependency(parentSource, specifier));
+              let resolutionFailure: unknown;
+              try {
+                const native = nextResolve(specifier, nativeContext);
+                if (
+                  !(specifier.startsWith("file:") || path.isAbsolute(specifier)) ||
+                  !native.url.startsWith("file:") ||
+                  artifact.moduleRoot(sourceForOutput(fileURLToPath(native.url)).source) ||
+                  // Resolved SDK URLs keep host identity just like their public specifiers.
+                  aliases.sdkRoots.some((root) => isPathInside(root, fileURLToPath(native.url)))
+                ) {
+                  return native;
+                }
+                resolutionFailure = new Error(`Plugin module ${specifier} was not captured`);
+              } catch (error) {
+                if (
+                  isBuiltin(specifier) ||
+                  isPluginSdkAliasSpecifier(specifier) ||
+                  !(error instanceof Error) ||
+                  !("code" in error) ||
+                  (error.code !== "MODULE_NOT_FOUND" && error.code !== "ERR_MODULE_NOT_FOUND")
+                ) {
+                  throw error;
+                }
+                resolutionFailure = error;
+              }
+              try {
+                const captured = artifact.captureModule(
+                  parentSource,
+                  specifier,
+                  context.conditions,
+                );
+                if (!captured) {
+                  throw resolutionFailure;
+                }
+                includeSources(captured.additions);
+                if ("retryNative" in captured) {
+                  const native = nextResolve(specifier, nativeContext);
+                  demandedModules.set(key, { url: native.url });
+                  return native;
+                }
+                const filename = fileURLToPath(captured.target);
+                const target =
+                  (isPluginSourceModulePath(filename) || filename.endsWith(".jsx")) &&
+                  artifact.moduleRoot(filename)
+                    ? prepareSource(
+                        filename,
+                        sourceMode,
+                        sourceMode === "native"
+                          ? nextResolve(
+                              context.conditions.includes("require")
+                                ? filename
+                                : pathToFileURL(filename).href,
+                              nativeContext,
+                            ).format
+                          : undefined,
+                      )
+                    : filename;
+                captured.target.pathname = pathToFileURL(target).pathname;
+                const url = captured.target.href;
+                demandedModules.set(key, { url });
+                return { shortCircuit: true, url };
+              } catch (captureError) {
+                demandedModules.set(key, { error: captureError });
+                throw captureError;
+              }
+            }),
+          )
+        : nextResolve(specifier, nativeContext);
+    if (resolved.url.startsWith("file:")) {
+      const resolvedFilename = fileURLToPath(resolved.url);
+      const entry = sourceForOutput(resolvedFilename);
+      const filename = entry.generated ? resolvedFilename : entry.source;
+      const attributes = resolved.importAttributes ?? context.importAttributes;
+      if (
+        filename.endsWith(".json") &&
+        parentRoot &&
+        parentEntry?.mode &&
+        (resolved.format === undefined || resolved.format === "json") &&
+        attributes &&
+        !Object.hasOwn(attributes, "type")
+      ) {
+        resolved = { ...resolved, importAttributes: { ...attributes, type: "json" } };
+      }
+      artifact.assertModuleAvailable(filename);
+      const additions = artifact.prepareModule(filename);
+      includeSources(additions);
+      if (
+        (isPluginSourceModulePath(filename) || filename.endsWith(".jsx")) &&
+        artifact.moduleRoot(filename)
+      ) {
+        const url = new URL(resolved.url);
+        url.pathname = pathToFileURL(prepareSource(filename, sourceMode, resolved.format)).pathname;
+        return { ...resolved, url: url.href };
+      }
+    }
+    return resolved;
+  }
   params.instance.onModuleDispose(() => hooks.deregister());
   const results = new Map<string, { value: unknown } | { error: unknown }>();
   bindModuleLoader(

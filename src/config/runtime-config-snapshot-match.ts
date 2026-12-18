@@ -1,5 +1,6 @@
 // Config-snapshot comparison: byte-stable serialization plus resolution provenance.
 import { isDeepStrictEqual } from "node:util";
+import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import { getConfigResolutionFacts, serializeConfigResolutionFacts } from "./resolution-facts.js";
 import type { OpenClawConfig } from "./types.js";
 
@@ -19,6 +20,25 @@ export function stableConfigStringify(value: unknown): string {
     .join(",")}}`;
 }
 
+const frozenConfigBytes = new WeakMap<object, string>();
+
+/**
+ * NakedClaw: a deeply frozen config cannot change, so its bytes are serialized once. Tool,
+ * web-search and runtime config selection compared the live runtime snapshot by re-serializing
+ * it on every call.
+ */
+function stableFrozenConfigStringify(config: OpenClawConfig): string {
+  if (!isDeeplyFrozenPlainData(config)) {
+    return stableConfigStringify(config);
+  }
+  let bytes = frozenConfigBytes.get(config);
+  if (bytes === undefined) {
+    bytes = stableConfigStringify(config);
+    frozenConfigBytes.set(config, bytes);
+  }
+  return bytes;
+}
+
 export function configSnapshotsMatch(left: OpenClawConfig, right: OpenClawConfig): boolean {
   if (left === right) {
     return true;
@@ -32,7 +52,7 @@ export function configSnapshotsMatch(left: OpenClawConfig, right: OpenClawConfig
     return false;
   }
   try {
-    return stableConfigStringify(left) === stableConfigStringify(right);
+    return stableFrozenConfigStringify(left) === stableFrozenConfigStringify(right);
   } catch {
     return false;
   }

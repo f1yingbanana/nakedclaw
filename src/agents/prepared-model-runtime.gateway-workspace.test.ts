@@ -55,10 +55,10 @@ it("lends the Gateway registry to agents whose own workspaces share its plugin w
   const config: OpenClawConfig = {
     agents: {
       defaults: { workspace: pluginWorkspace },
-      list: [
-        { id: "alice", workspace: agentWorkspace },
-        { id: "bob", workspace: otherWorkspace },
-      ],
+      entries: {
+        alice: { workspace: agentWorkspace },
+        bob: { workspace: otherWorkspace },
+      },
     },
     plugins: {
       allow: [plugin.id],
@@ -93,23 +93,28 @@ it("lends the Gateway registry to agents whose own workspaces share its plugin w
     });
     bindPluginRegistryGatewayOwner(root, { current: () => root });
     expect(registrations).toHaveLength(1);
-    let inbound: PluginRegistry | undefined;
+    const gatewayContext = getPluginRuntimeLoadContext(root);
+    const loaded: PluginRegistry[] = [];
     try {
-      inbound = withPluginRuntimeRegistryScope(root, () =>
-        loadPreparedInboundPluginRegistry(
-          {
-            config,
-            workspaceDir: agentWorkspace,
-            allowGatewaySubagentBinding: true,
-          },
-          metadata,
-        ),
-      );
-      expect(inbound).toBe(root);
-      expect(registrations).toHaveLength(1);
+      // Startup's build, then a later republish (a config reload, a key write) for another agent.
+      for (const workspaceDir of [agentWorkspace, otherWorkspace]) {
+        const inbound = withPluginRuntimeRegistryScope(root, () =>
+          loadPreparedInboundPluginRegistry(
+            { config, workspaceDir, allowGatewaySubagentBinding: true },
+            metadata,
+          ),
+        );
+        loaded.push(inbound);
+        expect(inbound).toBe(root);
+        expect(registrations).toHaveLength(1);
+        // The loan leaves the Gateway's own load context as it was.
+        expect(getPluginRuntimeLoadContext(root)).toBe(gatewayContext);
+      }
     } finally {
-      if (inbound && inbound !== root) {
-        await disposePluginRegistryInstances(inbound);
+      for (const inbound of new Set(loaded)) {
+        if (inbound !== root) {
+          await disposePluginRegistryInstances(inbound);
+        }
       }
       await disposePluginRegistryInstances(root);
     }

@@ -656,7 +656,59 @@ function redactMatch(
     : match.match;
 }
 
+/** Texts at least this long are remembered; short strings are cheap and numerous. */
+const REMEMBERED_REDACTION_MIN_CHARS = 1024;
+/** Characters of input kept per pattern set before the oldest entries are dropped. */
+const REMEMBERED_REDACTION_MAX_CHARS = 8 * 1024 * 1024;
+type RememberedRedactions = { results: Map<string, string>; chars: number };
+const rememberedRedactions = new WeakMap<
+  ResolvedRedactPattern[],
+  { whole?: RememberedRedactions; bounded?: RememberedRedactions }
+>();
+
+/**
+ * NakedClaw: redaction is a pure function of the text and the resolved pattern set, and a run's
+ * trajectory redacts the same prompt for each recorded event (prompt observed, submitted,
+ * finalized), each time on the original and on the already-redacted text. Long texts keep their
+ * result per pattern set. Callers with a source-assignment callback are never remembered.
+ */
 export function redactText(
+  text: string,
+  patterns: ResolvedRedactPattern[],
+  options?: {
+    fullContext?: boolean;
+    preserveSourceAssignment?: (text: string, offset: number) => boolean;
+  },
+): string {
+  if (text.length < REMEMBERED_REDACTION_MIN_CHARS || options?.preserveSourceAssignment) {
+    return redactTextUncached(text, patterns, options);
+  }
+  let byPatterns = rememberedRedactions.get(patterns);
+  if (!byPatterns) {
+    byPatterns = {};
+    rememberedRedactions.set(patterns, byPatterns);
+  }
+  const remembered = options?.fullContext
+    ? (byPatterns.whole ??= { results: new Map(), chars: 0 })
+    : (byPatterns.bounded ??= { results: new Map(), chars: 0 });
+  const known = remembered.results.get(text);
+  if (known !== undefined) {
+    return known;
+  }
+  const redacted = redactTextUncached(text, patterns, options);
+  remembered.results.set(text, redacted);
+  remembered.chars += text.length;
+  for (const [oldest] of remembered.results) {
+    if (remembered.chars <= REMEMBERED_REDACTION_MAX_CHARS) {
+      break;
+    }
+    remembered.results.delete(oldest);
+    remembered.chars -= oldest.length;
+  }
+  return redacted;
+}
+
+function redactTextUncached(
   text: string,
   patterns: ResolvedRedactPattern[],
   options?: {

@@ -242,7 +242,8 @@ export async function resolveImageRuntime(
           ...(params.agentId ? { agentId: params.agentId } : {}),
           config: params.cfg ?? {},
           ...(runtimeParams.workspaceDir ? { workspaceDir: runtimeParams.workspaceDir } : {}),
-          loadRuntimePlugins: true,
+          // Only the model's provider answers: no memory or context-engine plugin.
+          runtimePluginPurpose: "isolated-completion",
         },
         // The request already chose a model; full inventory discovery must stay outside setup.
         {

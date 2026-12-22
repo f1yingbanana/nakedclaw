@@ -280,7 +280,7 @@ describe("describeImageWithModelCore", () => {
       expect(acquireAgentRunPreparedModelRuntimeMock).toHaveBeenCalledWith(
         expect.objectContaining({
           workspaceDir: "/tmp/openclaw-workspace",
-          loadRuntimePlugins: true,
+          runtimePluginPurpose: "isolated-completion",
         }),
         expect.objectContaining({ catalogMode: "static", abortSignal: expect.any(AbortSignal) }),
       );

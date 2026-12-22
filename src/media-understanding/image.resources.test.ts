@@ -442,6 +442,47 @@ it.each(["timeout", "cancellation", "late-rejection"] as const)(
   },
 );
 
+it("loads only the model's provider, not the plugin that owns context", async () => {
+  const fixture = nativeImageFixture();
+  const owner = "image-context-owner";
+  const loadsKey = "__image_context_owner_loads";
+  const loads: string[] = [];
+  Object.defineProperty(globalThis, loadsKey, { configurable: true, value: loads });
+  const ownerDir = makePluginLoaderTempDir();
+  const ownerPlugin = writePlugin({
+    dir: ownerDir,
+    id: owner,
+    body: `globalThis[${JSON.stringify(loadsKey)}].push(${JSON.stringify(owner)});
+module.exports = { id: ${JSON.stringify(owner)}, register() {} };`,
+  });
+  fs.writeFileSync(
+    path.join(ownerDir, "openclaw.plugin.json"),
+    JSON.stringify({ id: owner, kind: "context-engine", configSchema: { type: "object" } }),
+  );
+  const cfg: OpenClawConfig = {
+    ...fixture.config,
+    plugins: {
+      ...fixture.config.plugins,
+      allow: [fixture.id, owner],
+      load: { paths: [...(fixture.config.plugins?.load?.paths ?? []), ownerPlugin.file] },
+      slots: { memory: "none", contextEngine: owner },
+    },
+  };
+  try {
+    await fixture.environment(async () => {
+      useNoBundledPlugins();
+      fixture.state.finish.resolve();
+      const result = await describeImageWithModelCore({ ...fixture.request, cfg });
+      expect(result.text).toBe("native image 42");
+      expect(loads).toEqual([]);
+    });
+  } finally {
+    Reflect.deleteProperty(globalThis, loadsKey);
+    await closeEphemeralPreparedModelRuntimeResources();
+    fixture.cleanup();
+  }
+});
+
 it("releases only its borrow while the supplying generation remains open", async () => {
   const fixture = nativeImageFixture();
   try {

@@ -201,6 +201,9 @@ export function openOpenClawAgentDatabaseReadOnly(
     closed = true;
   };
   try {
+    // NakedClaw: a Gateway retains several readers per agent, and SQLite's default 2 MB page
+    // cache is most of what each one costs. A miss is a copy from the OS file cache.
+    db.exec("PRAGMA cache_size = -512;"); // sqlite-allow-raw -- Connection-local reader cache policy, in KiB.
     enableNodeSqliteKyselyStatementCache(db);
     registerOpenClawAgentDatabaseIdentity(db);
     const privatePath = isArtifactPreservingStateRead("agent", pathname)

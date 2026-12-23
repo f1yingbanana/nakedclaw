@@ -109,6 +109,25 @@ it.each([false, true])(
   },
 );
 
+it("gives readers a small page cache and leaves the writer's alone", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const options = { agentId: "main", env: state.env };
+    const cacheSize = (db: DatabaseSync) => db.prepare("PRAGMA cache_size").get()?.cache_size;
+    const { db: writer, path } = openOpenClawAgentDatabase(options);
+    const fresh = new (requireNodeSqlite().DatabaseSync)(":memory:");
+    try {
+      expect(cacheSize(writer)).toBe(cacheSize(fresh));
+    } finally {
+      fresh.close();
+    }
+    await closeOpenClawAgentDatabaseByPathAsync(path);
+    expect(withOpenClawAgentDatabaseReadOnly(({ db }) => cacheSize(db), options)).toEqual({
+      found: true,
+      value: -512,
+    });
+  });
+});
+
 it("pins admission and rows together before a foreign ownership change", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const options = { agentId: "main", env: state.env };

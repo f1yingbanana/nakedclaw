@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
+import type { ContextEngine } from "../../../context-engine/types.js";
 import {
   prepareSystemAgentRunAdmission,
   type AdmittedRunContext,
@@ -163,6 +164,59 @@ describe("prepareTerminalWithSettledTurnFinalization canonical silence", () => {
         }
       }
       expect(runAttempt).not.toHaveBeenCalled();
+      expect(transcriptMocks.appendAssistantMirrorMessageByIdentity).not.toHaveBeenCalled();
+    },
+  );
+
+  // NakedClaw: an engine that owns compaction never bounds the raw transcript.
+  it.each([
+    { ownsCompaction: true, expectation: "optional", stopReason: "stop", finalizes: false },
+    { ownsCompaction: true, expectation: "optional", stopReason: "length", finalizes: false },
+    { ownsCompaction: true, expectation: "required", stopReason: "stop", finalizes: true },
+    { ownsCompaction: false, expectation: "optional", stopReason: "stop", finalizes: true },
+  ] as const)(
+    "finalizes=$finalizes after a refused tool ($stopReason, $expectation, ownsCompaction=$ownsCompaction)",
+    async ({ ownsCompaction, expectation, stopReason, finalizes }) => {
+      const attempt = makeEmbeddedRunnerAttempt({
+        sessionIdUsed: "session-settled",
+        replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+        currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      });
+      const assistant = buildEmbeddedRunnerAssistant({ stopReason, content: [] });
+      attempt.messagesSnapshot = [
+        { role: "user", content: "Something happened nearby.", timestamp: 0 },
+        buildEmbeddedRunnerAssistant({
+          stopReason: "toolUse",
+          content: [{ type: "toolCall", id: "task", name: "start_task", arguments: {} }],
+        }),
+        makeTextToolResult("task", "start_task", "This did not run", true, 1),
+        assistant,
+      ];
+      attempt.toolMetas = [
+        { toolCallId: "task", toolName: "start_task", isError: true, replaySafe: false },
+      ];
+      attempt.lastToolError = { toolName: "start_task", error: "This did not run" };
+      attempt.itemLifecycle = { startedCount: 1, completedCount: 1, activeCount: 0 };
+      attempt.lastAssistant = assistant;
+      attempt.currentAttemptAssistant = assistant;
+      attempt.currentAttemptCompletedAssistant = assistant;
+      const input = createSettledFinalizationTestInput(attempt, admittedRunContext);
+      input.terminalBase.runParams.trigger = "user";
+      input.terminalBase.runParams.terminalReplyExpectation = expectation;
+      input.finalization.preparedAttempt.contextEngine = {
+        info: { id: "test-engine", name: "Test engine", ownsCompaction },
+      } as unknown as ContextEngine;
+      backendMocks.runSettledFinalization.mockResolvedValue({
+        outcome: "answered",
+        result: {
+          assistant: buildEmbeddedRunnerAssistant({ content: [{ type: "text", text: "Done." }] }),
+        },
+      });
+
+      const result = await prepareTerminalWithSettledTurnFinalization(input);
+
+      expect(backendMocks.runSettledFinalization).toHaveBeenCalledTimes(finalizes ? 1 : 0);
+      expect(result.finalizationOutcome).toBe(finalizes ? "answered" : "not-attempted");
       expect(transcriptMocks.appendAssistantMirrorMessageByIdentity).not.toHaveBeenCalled();
     },
   );

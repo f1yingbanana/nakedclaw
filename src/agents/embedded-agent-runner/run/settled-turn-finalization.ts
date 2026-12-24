@@ -25,7 +25,7 @@ import type {
   AgentHarness,
   AgentHarnessSettledTurnFinalizationResult,
 } from "../../harness/types.js";
-import { observeReplyDelivery } from "../../reply-completion.js";
+import { observeReplyDelivery, resolveReplyExpectation } from "../../reply-completion.js";
 import { resolveAgentRunSessionTarget } from "../../run-session-target.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
 import {
@@ -123,6 +123,12 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
     lastRunPromptUsage,
     finalizationOutcome,
   });
+  // NakedClaw: finalization reads the raw transcript, not the context engine. An
+  // engine that owns compaction lets that transcript outgrow the model's window,
+  // so no such call is made for a reply that nobody waits for.
+  const finalizesFromUnboundedTranscript =
+    input.finalization.preparedAttempt.contextEngine?.info.ownsCompaction === true &&
+    resolveReplyExpectation(input.terminalBase.runParams) === "optional";
   const prompt = resolveSettledTurnFinalizationRequest({
     runParams: input.terminalBase.runParams,
     attempt,
@@ -136,6 +142,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
     terminalState: initial.terminalState,
     replyDeliveryState,
     settledTurnFinalizationAvailable:
+      !finalizesFromUnboundedTranscript &&
       !input.terminalBase.runParams.providerReviewAcknowledgment &&
       typeof input.finalization.harness.finalizeSettledTurn === "function",
   });

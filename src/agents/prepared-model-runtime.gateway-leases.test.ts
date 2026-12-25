@@ -7,6 +7,7 @@ import {
   createPluginMetadataSnapshot,
   makeRegistry,
 } from "../config/plugin-auto-enable.test-helpers.js";
+import type { Model } from "../llm/types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import {
@@ -130,6 +131,45 @@ describe("prepared model runtime Gateway leases", () => {
     expect(mocks.loadAgentRuntimePluginRegistryHandle).toHaveBeenCalledTimes(loadsBeforeRun + 1);
     expect(getPreparedModelRuntimeSnapshot(input)).toBe(configured);
     expect(await loadPublishedGatewayReplyDispatchRuntime({ agentId: "default" })).toBe(published);
+  });
+
+  it.each([
+    { call: "a turn", scope: { loadRuntimePlugins: true } },
+    { call: "an isolated call", scope: { runtimePluginPurpose: "isolated-completion" as const } },
+  ])("gives $call the models the Gateway discovered live", async ({ scope }) => {
+    const live = { provider: "live-provider", id: "found-live", name: "Found live" };
+    const liveModel = {
+      ...live,
+      api: "openai-completions",
+      baseUrl: "https://live.example.invalid/v1",
+      reasoning: false,
+      input: ["text", "image"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 32_000,
+      maxTokens: 4_096,
+    } satisfies Model;
+    mocks.runPreparedModelCatalogWorker.mockResolvedValue({ entries: [live], routeVariants: [] });
+    mocks.catalogRuntimeModels = new Map([[live.provider, [liveModel]]]);
+    try {
+      const input = await publishGateway();
+      const gateway = expectDefined(getPreparedModelRuntimeSnapshot(input), "Gateway snapshot");
+      await gateway.loadFullModelCatalog!({ refresh: true });
+
+      await using lease = await acquireAgentRunPreparedModelRuntime(
+        {
+          ...input,
+          ...scope,
+          runtimePluginSelections: [{ provider: live.provider, modelId: live.id }],
+        },
+        { catalogMode: "static" },
+      );
+
+      expect(lease.snapshot.readPublishedModels?.()?.get(live.provider)).toEqual([
+        expect.objectContaining(live),
+      ]);
+    } finally {
+      mocks.catalogRuntimeModels = new Map();
+    }
   });
 
   it("evicts old idle gateway run owners while reusing recent selections", async () => {

@@ -418,13 +418,16 @@ export async function acquirePreparedModelRuntimeLeaseFromOwners(
   try {
     assertAdmission();
     const configuredOwner = resolveConfiguredOwner(context.owners, input);
-    const catalogOwner =
-      configuredOwner &&
+    // Which plugins a call loads doesn't change which models its agent has.
+    const catalogKey = (candidate: PreparedModelRuntimeInput) =>
       ownerKey({
-        ...configuredOwner.input,
+        ...candidate,
         loadRuntimePlugins: false,
+        runtimePluginPurpose: undefined,
         runtimePluginSelections: undefined,
-      }) === ownerKey({ ...input, loadRuntimePlugins: false, runtimePluginSelections: undefined })
+      });
+    const catalogOwner =
+      configuredOwner && catalogKey(configuredOwner.input) === catalogKey(input)
         ? configuredOwner
         : owner;
     snapshot = capturePreparedModelRuntimeCatalog(snapshot, catalogOwner.snapshot);

@@ -185,6 +185,8 @@ export function installContextEngineLoopHook(params: {
   tokenBudget?: number;
   reserveTokens?: () => number;
   getSystemPrompt?: () => string | undefined;
+  /** The engine charges its system prompt against its supplied budget. */
+  ownsSystemPrompt?: boolean;
   modelId: string;
   repairAssembledMessages?: (messages: AgentMessage[]) => AgentMessage[];
   getPrePromptMessageCount?: () => number;
@@ -294,12 +296,14 @@ export function installContextEngineLoopHook(params: {
         (sum, message) => sum + estimateTokens(projectRecordedModelPrompt(message)),
         0,
       );
-      // The pending exchange already includes the active prompt; reserve only
-      // the system prompt here, using the same pressure estimate as turn start.
-      const systemTokens = estimateRenderedLlmBoundaryTokenPressure({
-        systemPrompt: params.getSystemPrompt?.(),
-        prompt: "",
-      });
+      // The pending exchange already includes the initial user prompt.
+      // Charge the system prompt here only when the host owns it.
+      const systemTokens = params.ownsSystemPrompt
+        ? 0
+        : estimateRenderedLlmBoundaryTokenPressure({
+            systemPrompt: params.getSystemPrompt?.(),
+            prompt: "",
+          });
       const reserve = Math.max(0, Math.floor(params.reserveTokens?.() ?? 0));
       const assembled = await contextEngine.assemble({
         ...sessionIdentity,
@@ -321,7 +325,7 @@ export function installContextEngineLoopHook(params: {
         : assembled.messages;
       lastAssembledView = params.repairAssembledMessages?.(modelMessages) ?? modelMessages;
       return lastAssembledView;
-    } catch {
+    } catch (error) {
       // Restore the provider array even when afterTurn mutated it before failing.
       providerMessages.splice(0, providerMessages.length, ...preassemblyMessages);
       signal?.throwIfAborted();
@@ -329,6 +333,9 @@ export function installContextEngineLoopHook(params: {
       lastSeenLength = prePromptMessageCount;
       lastAssembledView = null;
       lastSourceMessages = transcriptMessages;
+      if (params.ownsSystemPrompt) {
+        throw error;
+      }
     }
 
     return providerMessages;

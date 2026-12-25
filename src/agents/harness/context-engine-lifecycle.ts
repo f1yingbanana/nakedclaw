@@ -16,6 +16,7 @@ import type {
   ContextEngineRuntimeContext,
   ContextEngineRuntimeSettings,
   ContextEngineSessionTarget,
+  ContextEngineSystemPromptPolicy,
 } from "../../context-engine/types.js";
 import { runWithPreparedMemoryPromptSection } from "../../plugins/memory-state.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
@@ -179,6 +180,7 @@ type HarnessContextEngineAssemblyParams = Omit<
   prompt?: string;
   runtimeContext?: ContextEngineRuntimeContext;
   transcriptReadFence?: UserTurnTranscriptAdmissionReceipt;
+  systemPromptPolicy?: ContextEngineSystemPromptPolicy;
   promptBudget?: {
     contextTokens?: number;
     reserveTokens: number;
@@ -205,7 +207,10 @@ function resolveAssemblyHistoryTokenBudget(params: HarnessContextEngineAssemblyP
   return Math.max(
     1,
     Math.max(1, budget - Math.max(0, Math.floor(reserveTokens))) -
-      estimateRenderedLlmBoundaryTokenPressure({ systemPrompt, prompt }),
+      estimateRenderedLlmBoundaryTokenPressure({
+        systemPrompt: params.systemPromptPolicy?.mode === "owned" ? "" : systemPrompt,
+        prompt,
+      }),
   );
 }
 
@@ -300,6 +305,16 @@ export async function prepareHarnessContextEnginePrompt(
       if (!assembled) {
         throw new Error("context engine assemble returned no result");
       }
+      if (params.systemPromptPolicy?.mode === "owned" && assembled.systemPrompt === undefined) {
+        throw new Error("context engine did not supply its required owned system prompt");
+      }
+      if (
+        params.systemPromptPolicy !== undefined &&
+        params.systemPromptPolicy.mode !== "owned" &&
+        assembled.systemPrompt !== undefined
+      ) {
+        throw new Error("context engine supplied an owned prompt for native composition");
+      }
       const authority = assembled.promptAuthority ?? "assembled";
       return {
         messages: params.repairToolUseResultPairing
@@ -325,9 +340,11 @@ export async function prepareHarnessContextEnginePrompt(
       // NakedClaw: an engine requiring full prompt ownership must not silently
       // fall back to the host's different persona or a truncated authored page.
       if (
-        params.contextEngine?.info.hostRequirements?.["agent-run"]?.requiredCapabilities.includes(
-          "owned-system-prompt",
-        )
+        params.systemPromptPolicy?.mode === "owned" ||
+        (params.systemPromptPolicy === undefined &&
+          params.contextEngine?.info.hostRequirements?.["agent-run"]?.requiredCapabilities.includes(
+            "owned-system-prompt",
+          ))
       )
         throw error;
       params.warn(`context engine assemble failed, using pipeline messages: ${String(error)}`);

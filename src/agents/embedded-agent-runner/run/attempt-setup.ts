@@ -175,6 +175,7 @@ export function installEmbeddedAttemptContextGuards(input: {
   getServerToolClearingEnabled: () => boolean;
   toolResultPromptProjectionState: ToolResultPromptProjectionState;
   getSystemPrompt: () => string;
+  ownsSystemPrompt?: boolean;
   onCurrentTurnImageFailure?: (count: number) => void;
   isOpenAIResponsesApi: boolean;
   repairToolUseResultPairing: boolean;
@@ -287,6 +288,7 @@ export function installEmbeddedAttemptContextGuards(input: {
       tokenBudget: attempt.contextTokenBudget,
       reserveTokens: () => settingsManager.getCompactionReserveTokens(),
       getSystemPrompt: input.getSystemPrompt,
+      ownsSystemPrompt: input.ownsSystemPrompt,
       modelId: attempt.modelId,
       ...(input.repairToolUseResultPairing
         ? {

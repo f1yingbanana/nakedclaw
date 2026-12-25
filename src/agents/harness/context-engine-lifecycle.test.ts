@@ -892,6 +892,62 @@ describe("harness context engine lifecycle", () => {
 });
 
 describe("engine-owned system text", () => {
+  it.each(["owned", "native", "legacy"] as const)(
+    "budgets and scopes failure for %s composition",
+    async (mode) => {
+      const assemble = vi.fn<ContextEngine["assemble"]>(async ({ messages, tokenBudget }) => {
+        if ((tokenBudget ?? 0) < 800) {
+          throw new Error("opening scene does not fit");
+        }
+        return { messages, estimatedTokens: 800, systemPrompt: "Replacement" };
+      });
+      const contextEngine = createContextEngine({
+        info: {
+          id: "test-prompt-policy",
+          name: "Test prompt policy",
+          hostRequirements: { "agent-run": { requiredCapabilities: ["owned-system-prompt"] } },
+        },
+        assemble,
+      });
+      const params = {
+        ...sessionParams,
+        contextEngine,
+        messages: [],
+        modelId: "test-model",
+        systemPromptPolicy:
+          mode === "owned" ? { mode: "owned" as const } : mode === "native" ? {} : undefined,
+        promptBudget: {
+          contextTokens: 1_400,
+          reserveTokens: 400,
+          systemPrompt: "Discarded native bootstrap. ".repeat(100),
+          prompt: "New stimulus",
+        },
+        repairToolUseResultPairing: false,
+        isOpenAIResponsesApi: false,
+        warn: vi.fn(),
+      };
+      if (mode === "legacy") {
+        await expect(prepareHarnessContextEnginePrompt(params)).rejects.toThrow(
+          "opening scene does not fit",
+        );
+      } else if (mode === "native") {
+        await expect(prepareHarnessContextEnginePrompt(params)).resolves.toMatchObject({
+          systemPrompt: params.promptBudget.systemPrompt,
+          contextEngineAssemblySucceeded: false,
+        });
+      } else {
+        await expect(prepareHarnessContextEnginePrompt(params)).resolves.toMatchObject({
+          systemPrompt: "Replacement",
+          contextEngineOwnsSystemPrompt: true,
+        });
+        assemble.mockResolvedValueOnce({ messages: [], estimatedTokens: 0 });
+        await expect(prepareHarnessContextEnginePrompt(params)).rejects.toThrow(
+          "did not supply its required owned system prompt",
+        );
+      }
+    },
+  );
+
   it("replaces all host text and ignores additive instructions", async () => {
     const id = uniqueConfiguredProofEngineId();
     await registerTestContextEngine(id, () =>

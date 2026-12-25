@@ -349,15 +349,24 @@ export type ContextEngineRuntimeContext = Record<string, unknown> & {
   };
 };
 
-/**
- * ContextEngine defines the pluggable contract for context management.
- *
- * Required methods define a generic lifecycle; optional methods allow engines
- * to provide additional capabilities (retrieval, lineage, etc.).
- */
+export type ContextEngineSystemPromptPolicy = {
+  /** The engine supplies and budgets the full replacement prompt on every assembly. */
+  mode?: "owned";
+  /** Omit native date/timezone prose and automatic message timestamps. */
+  suppressWallClock?: boolean;
+};
+
+/** The pluggable context-management lifecycle. */
 export interface ContextEngine {
   /** Engine identifier and metadata */
   readonly info: ContextEngineInfo;
+
+  /** Select prompt policy before assembly for each embedded run. An omitted mode uses native composition. */
+  getSystemPromptPolicy?(params: {
+    sessionId: string;
+    sessionKey?: string;
+    runId?: string;
+  }): ContextEngineSystemPromptPolicy | undefined;
 
   /**
    * Initialize engine state for a session, optionally importing historical context.

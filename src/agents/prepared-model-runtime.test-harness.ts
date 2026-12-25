@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { Model } from "../llm/types.js";
 import type { SubsystemLogger } from "../logging/subsystem.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -92,6 +93,7 @@ const preparedModelRuntimeMocks = vi.hoisted(() => ({
     }),
   ),
   catalogHookRows: new Map<string, Set<string>>(),
+  catalogRuntimeModels: new Map<string, Model[]>(),
   runtimeSyntheticAuthProviderRefs: [] as string[],
   resolveNativeModelPrimary: vi.fn<typeof import("./agent-scope.js").resolveNativeModelPrimary>(
     () => undefined,
@@ -149,7 +151,7 @@ vi.mock("./prepared-model-catalog-worker.js", () => ({
         );
         return {
           modelCatalog: catalog,
-          runtimeModels: new Map(),
+          runtimeModels: preparedModelRuntimeMocks.catalogRuntimeModels,
           providerExpiries: new Map(),
           hookRows: preparedModelRuntimeMocks.catalogHookRows,
           configuredRuntimeModels: factoryArgs[0].agentFacts.configuredRuntimeModels,
